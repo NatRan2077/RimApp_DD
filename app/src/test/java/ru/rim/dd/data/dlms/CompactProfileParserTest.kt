@@ -2,6 +2,7 @@ package ru.rim.dd.core.dlms
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -203,5 +204,19 @@ class CompactProfileParserTest {
         assertEquals(1L, readings[0].rawValue) // true -> 1
         assertEquals("test", readings[1].obisCode)
         assertEquals(1234L, readings[1].rawValue)
+    }
+
+    @Test
+    fun compactReadings_extremeScaler_doesNotProduceInfinity() {
+        val row = DlmsValue.Struct(listOf(DlmsValue.Float64Val(Double.MAX_VALUE)))
+
+        val readings = compactReadingsOf(
+            row,
+            listOf(energy),
+            mapOf(energy.obisCode to ScalerUnit(127, 30)),
+        )
+
+        assertEquals(1, readings.size)
+        assertNotEquals(Double.POSITIVE_INFINITY, readings.single().value, 0.0)
     }
 }

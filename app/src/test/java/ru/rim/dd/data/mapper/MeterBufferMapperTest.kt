@@ -586,4 +586,28 @@ class MeterBufferMapperTest {
         assertEquals(0.0, net.current.total, 1e-9)  // current ?: 0.0
         assertEquals(1.0, net.power.total, 1e-9)    // power есть
     }
+
+    @Test
+    fun networkParams_duplicateObis_usesFirstValue() {
+        val all = listOf(
+            ObisReading(
+                obisCode = "1.0.32.7.0.255",
+                rawValue = 2300,
+                scaler = -1,
+                unit = 35,
+            ),
+            ObisReading(
+                obisCode = "1.0.32.7.0.255",
+                rawValue = 4000,
+                scaler = -1,
+                unit = 35,
+            ),
+        )
+
+        val net = MeterBufferMapper.networkParams(all)!!
+
+        assertEquals(230.0, net.voltage.total, 1e-9)
+        assertEquals(230.0, net.voltage.l1!!, 1e-9)
+    }
+
 }

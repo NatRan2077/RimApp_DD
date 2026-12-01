@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.Assert.assertThrows
 
 /**
  * Разбор A-XDR-значений DLMS: каждый тип данных, длины, вложенность и поведение на обрезанных
@@ -246,5 +247,15 @@ class DlmsDecoderTest {
             fail("Парсер упал с ошибкой: ${e::class.simpleName}. Слишком глубокая рекурсия!")
         }
     }
+
+    @Test
+    fun decodeAt_negativePosition_throwsDlmsDecodeException() {
+        val decoder = DlmsDecoder(bytes(0x11, 0x01))
+
+        assertThrows(DlmsDecodeException::class.java) {
+            decoder.decodeAt(-1)
+        }
+    }
+
 
 }

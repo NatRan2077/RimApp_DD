@@ -111,6 +111,7 @@ class DlmsDecoderTest {
         assertEquals(DlmsValue.U8(8), DlmsDecoder(data).decodeAt(next).first)
     }
 
+    //
     @Test
     fun truncatedScalar_throws() {
         assertFails(0x06, 0x00, 0x00)              // U32 без двух байт
@@ -147,4 +148,103 @@ class DlmsDecoderTest {
         assertEquals(DlmsValue.U16(300), decodeDlmsValue(bytes(0x12, 0x01, 0x2C)))
         assertTrue(runCatching { decodeDlmsValue(ByteArray(0)) }.exceptionOrNull() is DlmsDecodeException)
     }
+
+    //дополняем
+
+    //Дополнительные проверки readLength (длина)
+    @Test
+    fun length_0x7F_isOneByteLength() {
+        val bytes = ByteArray(2 + 127).also { it[0] = 0x09; it[1] = 0x7F }
+        val (v, n) = DlmsDecoder(bytes).decodeAt(0)
+        assertEquals(127, (v as DlmsValue.OctetStr).bytes.size)
+        assertEquals(129, n)
+    }
+
+    //Проверка I32 / I64 с положительными числами
+    @Test
+    fun signedIntegers_positiveValues() {
+        assertValue(DlmsValue.I8(127), 2, 0x0F, 0x7F)
+        assertValue(DlmsValue.I16(32767), 3, 0x10, 0x7F, 0xFF)
+        assertValue(DlmsValue.I32(2147483647L), 5, 0x05, 0x7F, 0xFF, 0xFF, 0xFF)
+        assertValue(DlmsValue.I64(9223372036854775807L), 9, 0x14, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF)
+    }
+
+    // I32 / I64 - минимальные значения
+    @Test
+    fun signedIntegers_minValues() {
+        assertValue(DlmsValue.I32(Int.MIN_VALUE.toLong()), 5, 0x05, 0x80, 0x00, 0x00, 0x00)
+        assertValue(DlmsValue.I64(Long.MIN_VALUE), 9, 0x14, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+    }
+
+    //Float32Val / Float64Val - специальные значения (NaN, Infinity)
+    @Test
+    fun floatingPoint_specialValues() {
+        assertValue(DlmsValue.Float32Val(Float.NaN), 5, 0x17, 0x7F, 0xC0, 0x00, 0x00)
+        assertValue(DlmsValue.Float32Val(Float.POSITIVE_INFINITY), 5, 0x17, 0x7F, 0x80, 0x00, 0x00)
+    }
+
+    //decodeAt - выход за границы в decodeCollection и decodeOctets
+    @Test
+    fun truncatedCollectionLength_throws() {
+        assertFails(0x02, 0x82, 0x01) // длина структуры обрезана
+    }
+    // ТЕСТЫ НА "МУСОР"
+
+
+    @Test
+    fun garbage_lengthOverflow_doesNotCrashWithOOM() {
+        // Тэг 0x09 (OctetStr), длина 0xFF (говорит: следующие 127 байт - это длина!)
+        //  Парсер не должен пытаться выделить
+        // гигантский массив. Он должен увидеть, что данных не хватает, и выдать DlmsDecodeException.
+        assertFails(0x09, 0xFF, 0xFF, 0xFF, 0xFF)
+    }
+
+    @Test
+    fun garbage_hugeCollectionSize_doesNotHang() {
+        // Тэг 0x02 (Struct), обещает 127 элементов (0x7F), но данных нет.
+        // decodeCollection должен поймать DlmsDecodeException на первом же элементе
+        // и вернуть пустой (или частичный) список, а не зависнуть в бесконечном цикле.
+        val (value, _) = decode(0x02, 0x7F)
+        assertTrue(value is DlmsValue.Struct)
+        assertTrue((value as DlmsValue.Struct).items.isEmpty())
+    }
+
+    @Test
+    fun garbage_randomBytes_neverThrowsRawExceptions() {
+        // Берем случайные байты (включая невалидные теги) и проверяем,
+        // что парсер кидает DlmsDecodeException, а не ArrayIndexOutOfBounds.
+        val random = java.util.Random(12345)
+        repeat(1000) { // 1000 итераций
+            val size = random.nextInt(20)
+            val bytes = ByteArray(size).also { random.nextBytes(it) }
+            try {
+                DlmsDecoder(bytes).decodeAt(0)
+            } catch (e: DlmsDecodeException) {
+                // Это нормально
+            } catch (e: Exception) {
+                fail("Парсер упал с неожиданным исключением: ${e::class.simpleName} на байтах: ${bytes.joinToString(" ") { "%02X".format(it) }}")
+            }
+        }
+    }
+
+    @Test
+    fun garbage_deepNesting_doesNotStackOverflow() {
+        // Создаем 5000 вложенных структур: 0x02 0x01 0x02 0x01 ...
+        // Рекурсивный парсер должен либо успешно разобрать, либо кинуть DlmsDecodeException
+        val deepData = ByteArray(10000).also { bytes ->
+            for (i in bytes.indices step 2) {
+                bytes[i] = 0x02 // Struct
+                bytes[i + 1] = 0x01 // 1 элемент
+            }
+        }
+
+        try {
+            DlmsDecoder(deepData).decodeAt(0)
+        } catch (e: DlmsDecodeException) {
+            // Ожидаемо, если кончились данные
+        } catch (e: Throwable) { // Ловим Throwable, чтобы поймать StackOverflowError
+            fail("Парсер упал с ошибкой: ${e::class.simpleName}. Слишком глубокая рекурсия!")
+        }
+    }
+
 }

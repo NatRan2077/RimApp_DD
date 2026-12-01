@@ -151,4 +151,57 @@ class CompactProfileParserTest {
         assertTrue(compactReadingsOf(DlmsValue.Arr(emptyList()), listOf(energy)).isEmpty())
         assertNotNull(compactReadingsOf(row(DlmsFixtures.float32(1f)), emptyList()))
     }
+
+    //доп+на мусор
+
+    @Test
+    fun captureColumns_handles_garbage_structs_and_returns_null() {
+        // Структура с 0 элементов (создаем напрямую DLMS-объект)
+        val emptyStruct = DlmsValue.Struct(emptyList())
+
+        // Структура, где нет OctetStr (только числа)
+        val noObis = DlmsValue.Struct(listOf(DlmsValue.U8(1), DlmsValue.U8(2)))
+
+        // Оборачиваем в массив
+        val garbageArray = DlmsValue.Arr(listOf(emptyStruct, noObis))
+
+        val columns = captureColumnsOf(garbageArray)
+
+        assertEquals(listOf(null, null), columns)
+    }
+
+    @Test
+    fun compactReadings_does_not_crash_on_garbage_structs() {
+        // Передаем валидную колонку, но на вход подаем Struct с мусором вместо Row
+        val garbageRow = DlmsValue.Struct(listOf(
+            DlmsValue.NullVal, // Заменили BoolVal на NullVal, чтобы точно пропустилось
+            DlmsValue.NullVal,
+            DlmsValue.U16(1234)
+        ))
+
+        val readings = compactReadingsOf(garbageRow, listOf(energy, voltage, CaptureColumn(1, "test", 2)))
+
+        // NullVal не обрабатывается в readingOf, поэтому останется только U16
+        assertEquals(1, readings.size)
+        assertEquals("test", readings[0].obisCode)
+        assertEquals(1234L, readings[0].rawValue)
+    }
+
+    @Test
+    fun compactReadings_handles_bool_as_number_and_drops_null() {
+        val garbageRow = DlmsValue.Struct(listOf(
+            DlmsValue.BoolVal(true),
+            DlmsValue.NullVal,
+            DlmsValue.U16(1234)
+        ))
+
+        val readings = compactReadingsOf(garbageRow, listOf(energy, voltage, CaptureColumn(1, "test", 2)))
+
+        // BoolVal(true) превратился в 1, NullVal пропустился
+        assertEquals(2, readings.size)
+        assertEquals("1.0.1.8.0.255", readings[0].obisCode)
+        assertEquals(1L, readings[0].rawValue) // true -> 1
+        assertEquals("test", readings[1].obisCode)
+        assertEquals(1234L, readings[1].rawValue)
+    }
 }

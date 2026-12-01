@@ -3,6 +3,7 @@ package ru.rim.dd.data.journal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import ru.rim.dd.core.dlms.ObisReading
 import ru.rim.dd.core.dlms.kiloUnitLabelOf
@@ -294,7 +295,36 @@ class JournalRecorderTest {
             assertEquals("input=$input", expected, s.meterType)
         }
     }
+    @Test
+    fun commit_returns_false_from_journal() {
+        val journal = mockk<JournalWriter>(relaxed = true)
+        every { journal.commit() } returns false
 
+        val recorder = JournalRecorder(journal)
+
+        val result = recorder.commit()
+
+        assertFalse(result)
+        verify(exactly = 1) { journal.commit() }
+    }
+
+    @Test
+    fun energyLines_roundsValueAtDecimalBoundary() {
+        val reading = Reading(
+            "1.8.1",
+            1,
+            1.9999,
+            Instant.parse("2026-11-24T08:23:00Z"),
+            "кВт·ч",
+            false,
+        )
+
+        val lines = JournalRecorder.energyLines(listOf(reading))
+
+        assertEquals(1, lines.size)
+        assertEquals("A+ · Т1", lines.single().label)
+        assertEquals("2,000 кВт·ч", lines.single().value)
+    }
 }
 
 

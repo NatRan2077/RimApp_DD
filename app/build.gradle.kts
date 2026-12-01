@@ -110,6 +110,6 @@ dependencies {
     //Мок для тестов/покрытие
     testImplementation("io.mockk:mockk:1.13.16")
     androidTestImplementation("io.mockk:mockk-android:1.13.16")
-
-
+    // Для тестирования корутин (runTest, StandardTestDispatcher и т.д.)
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

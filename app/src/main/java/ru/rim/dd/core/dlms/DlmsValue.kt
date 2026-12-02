@@ -32,16 +32,19 @@ class DlmsDecodeException(message: String) : Exception(message)
  */
 class DlmsDecoder(private val data: ByteArray) {
 
+    private val MAX_DEPTH = 32
+    fun decodeAt(start: Int): Pair<DlmsValue, Int> = decodeAt(start, 0)
     /** Значение, начинающееся с [start], и позиция сразу после него. */
-    fun decodeAt(start: Int): Pair<DlmsValue, Int> {
+    private fun decodeAt(start: Int, depth: Int): Pair<DlmsValue, Int> {
+        if (depth > MAX_DEPTH) throw DlmsDecodeException("Слишком глубокая вложенность")
         if (start < 0) throw DlmsDecodeException("Отрицательная позиция чтения (pos=$start)")
         if (start >= data.size) throw DlmsDecodeException("Конец данных при чтении тега (pos=$start)")
         val tag = data[start].toInt() and 0xFF
         val pos = start + 1
         return when (tag) {
             0x00 -> DlmsValue.NullVal to pos
-            0x01 -> decodeCollection(pos) { DlmsValue.Arr(it) }
-            0x02 -> decodeCollection(pos) { DlmsValue.Struct(it) }
+            0x01 -> decodeCollection(pos, depth) { DlmsValue.Arr(it) }
+            0x02 -> decodeCollection(pos, depth) { DlmsValue.Struct(it) }
             0x03 -> (DlmsValue.BoolVal(byteAt(pos) != 0) to pos + 1)
             0x05 -> DlmsValue.I32(readSigned(pos, 4)) to pos + 4
             0x06 -> DlmsValue.U32(readUnsigned(pos, 4)) to pos + 4
@@ -85,17 +88,21 @@ class DlmsDecoder(private val data: ByteArray) {
         val first = byteAt(pos)
         if (first < 0x80) return first to pos + 1
         val extraBytes = first and 0x7F
-        val length = readUnsigned(pos + 1, extraBytes).toInt()
-        return length to pos + 1 + extraBytes
+        if (extraBytes == 0 || extraBytes > 4 ){
+            throw DlmsDecodeException("Недопустимая длина: 0x%02X на позиции %d\".format(first, pos)")
+        }
+        val length = readUnsigned(pos + 1, extraBytes)
+        if (length > Int.MAX_VALUE) throw DlmsDecodeException("Слишком большая длинна:$length на позиции $pos")
+        return length.toInt() to pos + 1 + extraBytes
     }
 
-    private fun decodeCollection(start: Int, ctor: (List<DlmsValue>) -> DlmsValue): Pair<DlmsValue, Int> {
+    private fun decodeCollection(start: Int, depth: Int, ctor: (List<DlmsValue>) -> DlmsValue): Pair<DlmsValue, Int> {
         val (count, afterLen) = readLength(start)
         val items = mutableListOf<DlmsValue>()
         var pos = afterLen
         for (i in 0 until count) {
             try {
-                val (value, next) = decodeAt(pos)
+                val (value, next) = decodeAt(pos, depth + 1)
                 items.add(value)
                 pos = next
             } catch (ex: DlmsDecodeException) {
@@ -107,7 +114,7 @@ class DlmsDecoder(private val data: ByteArray) {
 
     private fun decodeOctets(start: Int, ctor: (ByteArray) -> DlmsValue): Pair<DlmsValue, Int> {
         val (length, afterLen) = readLength(start)
-        if (afterLen + length > data.size) throw DlmsDecodeException("Конец данных при чтении строки байт длиной $length с позиции $afterLen")
+        if (length > data.size - afterLen) throw DlmsDecodeException("Конец данных при чтении строки байт длиной $length с позиции $afterLen")
         val bytes = data.copyOfRange(afterLen, afterLen + length)
         return ctor(bytes) to afterLen + length
     }

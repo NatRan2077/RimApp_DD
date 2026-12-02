@@ -11,11 +11,19 @@ data class Reading(
     val unitLabel: String? = null,
     val isRdch: Boolean = false,
 ) {
-    val category: EnergyCategory get() = when (obisId.split(".").getOrNull(2)?.toIntOrNull()) {
-        1 -> EnergyCategory.ACTIVE_IMPORT
-        2 -> EnergyCategory.ACTIVE_EXPORT
-        3 -> EnergyCategory.REACTIVE_Q1
-        4 -> EnergyCategory.REACTIVE_Q4
-        else -> EnergyCategory.OTHER
-    }
+    val category: EnergyCategory
+        get() {
+            val parts = obisId.split(".")
+            if (parts.size != 6) return EnergyCategory.OTHER
+            val n = parts.map { it.toIntOrNull() ?: return EnergyCategory.OTHER }
+            if (n.any { it !in 0..255 }) return EnergyCategory.OTHER
+            if (n[0] != 1) return EnergyCategory.OTHER   // группа A: 1 = электричество
+            return when (n[2]) {
+                1 -> EnergyCategory.ACTIVE_IMPORT
+                2 -> EnergyCategory.ACTIVE_EXPORT
+                3 -> EnergyCategory.REACTIVE_Q1
+                4 -> EnergyCategory.REACTIVE_Q4
+                else -> EnergyCategory.OTHER
+            }
+        }
 }

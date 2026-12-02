@@ -361,6 +361,7 @@ object MeterBufferMapper {
 
     /** Значение enum comm_speed из IEC HDLC setup (IEC 62056-6-2, класс 23) в бодах. */
     internal fun hdlcSpeedLabel(code: Int): String {
+        if (code !in 0..255) return "скорость не известна"
         val baud = when (code) {
             0 -> 300
             1 -> 600

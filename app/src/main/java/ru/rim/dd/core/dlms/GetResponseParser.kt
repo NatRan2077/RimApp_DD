@@ -43,6 +43,7 @@ data class ObisReading(
     /** Текстовое обозначение единицы измерения (для показа на экране), null — неизвестна/нет. */
     val unitLabel: String? get() = unitLabelOf(unit)
 }
+private class ReadingsContext { var mainRowFound = false }
 
 private const val UNIT_WH = 30
 
@@ -124,14 +125,18 @@ fun parseGetResponseBlock(rawFrame: ByteArray): GetResponseBlock? {
     // Длина данных в A-XDR: до 0x80 — само число, иначе младшие биты — число байт длины
     val lengthByte = rawFrame.getOrNull(pos)?.toInt()?.and(0xFF) ?: return null
     pos += 1
+
     var length = lengthByte
-    if (lengthByte > 0x80) {
+    if (lengthByte >= 0x80) {
         val lengthBytes = lengthByte and 0x7F
+        if (lengthBytes == 0 || lengthBytes > 4 ) return null
         if (pos + lengthBytes > rawFrame.size) return null
         length = 0
         for (i in 0 until lengthBytes) length = (length shl 8) or (rawFrame[pos + i].toInt() and 0xFF)
+        if (length < 0) return null
         pos += lengthBytes
     }
+
 
     // Последние 3 байта кадра (CRC + флаг) в данные не входят; при завышенной длине берём что есть.
     val available = (rawFrame.size - 3 - pos).coerceAtLeast(0)
@@ -217,7 +222,7 @@ fun decodeCosemTime(bytes: ByteArray): LocalTime? {
  */
 fun readingsOf(root: DlmsValue): List<ObisReading> {
     val readings = mutableListOf<ObisReading>()
-    collectReadings(root, readings)
+    collectReadings(root, readings, ReadingsContext())
     return readings
 }
 
@@ -235,10 +240,10 @@ fun parseGetResponseValue(rawFrame: ByteArray): DlmsValue {
 
     // llcOffset указывает на "E6" — далее 3 байта LLC, затем APDU
     var pos = llcOffset + 3
-    if (pos + 3 > rawFrame.size) throw DlmsDecodeException("Ответ слишком короткий для GET-response APDU")
+    if (pos + 4 > rawFrame.size) throw DlmsDecodeException("Ответ слишком короткий для GET-response APDU")
 
-    val serviceId = rawFrame[pos].toInt() and 0xFF
-    if (serviceId != 0xC4) throw DlmsDecodeException("Ожидался GET-response (0xC4), получено 0x%02X".format(serviceId))
+    val choice = rawFrame[pos + 1].toInt() and 0xFF
+    if (choice != 0x01) throw DlmsDecodeException("Ожидался get-response-normal (0x01), получено 0x%02X".format(choice))
     pos += 3 // service-id, choice (get-response-normal = 0x01), invoke-id-and-priority
     val resultChoice = rawFrame[pos].toInt() and 0xFF
     pos += 1
@@ -269,6 +274,8 @@ fun parseActionResponseResult(rawFrame: ByteArray): Int? {
     if (pos + 4 > rawFrame.size) return null
     val serviceId = rawFrame[pos].toInt() and 0xFF
     if (serviceId != 0xC7) return null
+    val choice = rawFrame[pos + 1 ].toInt() and 0xFF
+    if (choice != 0x01) return null
     return rawFrame[pos + 3].toInt() and 0xFF
 }
 
@@ -287,8 +294,7 @@ private fun findLlcHeader(frame: ByteArray): Int? {
  * VisibleString} (дата/время устройства, текстовые поля). Следующая за значением Structure(2),
  * если есть, пропускается как scaler-unit.
  */
-private fun collectReadings(value: DlmsValue, out: MutableList<ObisReading>) {
-    val items = when (value) {
+private fun collectReadings(value: DlmsValue, out: MutableList<ObisReading>, ctx: ReadingsContext) {    val items = when (value) {
         is DlmsValue.Struct -> value.items
         is DlmsValue.Arr -> value.items
         else -> return
@@ -298,7 +304,8 @@ private fun collectReadings(value: DlmsValue, out: MutableList<ObisReading>) {
     // Главная строка буфера индикации (Struct ~90 элементов; items.size > 2 отличает её от
     // scaler-unit-структур размером 2) начинается позиционными полями БЕЗ обёртки OBIS:
     // [0] Int8/U8 — статус часов, [1] Enum — control_state размыкателя.
-    if (items.size > 2 && (items[0] is DlmsValue.I8 || items[0] is DlmsValue.U8) && items.getOrNull(1) is DlmsValue.EnumVal) {
+    if (!ctx.mainRowFound && items.size > 2 && (items[0] is DlmsValue.I8 || items[0] is DlmsValue.U8) && items.getOrNull(1) is DlmsValue.EnumVal) {
+        ctx.mainRowFound = true
         val clockStatus = numericValueOf(items[0])
         if (clockStatus != null) out.add(ObisReading(CLOCK_STATUS_OBIS, clockStatus, 0, null))
         val controlState = (items[1] as DlmsValue.EnumVal).value
@@ -371,7 +378,7 @@ private fun collectReadings(value: DlmsValue, out: MutableList<ObisReading>) {
             }
         }
         // Не тройка/пара — спускаемся внутрь на случай вложенности
-        collectReadings(obisItem, out)
+        collectReadings(obisItem, out, ctx)
         i += 1
     }
 }
@@ -494,5 +501,5 @@ private fun scalerUnitOf(value: DlmsValue?): Pair<Int, Int?> {
         val unit = (value.items[1] as? DlmsValue.EnumVal)?.value
         if (scaler != null) return scaler to unit
     }
-    return 0 to UNIT_WH
+    return 0 to null
 }

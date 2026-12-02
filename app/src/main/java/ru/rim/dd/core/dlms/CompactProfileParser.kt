@@ -104,9 +104,9 @@ private fun readingOf(obis: String, item: DlmsValue, scalerUnit: ScalerUnit?): O
     val unit = scalerUnit?.unit
     return when (item) {
         is DlmsValue.Float32Val ->
-            ObisReading(obis, 0L, 0, unit, floatValue = item.value.toDouble() * pow10(scaler))
+            ObisReading(obis, 0L, 0, unit, floatValue = scaleValue(item.value.toDouble(), scaler))
         is DlmsValue.Float64Val ->
-            ObisReading(obis, 0L, 0, unit, floatValue = item.value * pow10(scaler))
+            ObisReading(obis, 0L, 0, unit, floatValue = scaleValue(item.value, scaler))
         is DlmsValue.OctetStr -> ObisReading(obis, 0L, 0, unit, octetValue = item.bytes)
         is DlmsValue.VisibleStr -> ObisReading(obis, 0L, 0, unit, textValue = item.text)
         // Целые и Enum — в rawValue вместе со scaler, как в разборе буфера РиМ
@@ -114,4 +114,11 @@ private fun readingOf(obis: String, item: DlmsValue, scalerUnit: ScalerUnit?): O
     }
 }
 
-private fun pow10(scaler: Int): Double = Math.pow(10.0, scaler.toDouble())
+/**
+ * private fun pow10(scaler: Int): Double = Math.pow(10.0, scaler.toDouble())
+ * raw × 10^scaler; если из-за масштаба вышло за границы Double, возвращает ±Double.MAX_VALUE.
+ */
+internal fun scaleValue(raw: Double, scaler: Int): Double {
+    val v = raw * Math.pow(10.0, scaler.toDouble())
+    return if (v.isInfinite() && raw.isFinite()) Math.copySign(Double.MAX_VALUE, v) else v
+}

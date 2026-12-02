@@ -34,6 +34,7 @@ class DlmsDecoder(private val data: ByteArray) {
 
     /** Значение, начинающееся с [start], и позиция сразу после него. */
     fun decodeAt(start: Int): Pair<DlmsValue, Int> {
+        if (start < 0) throw DlmsDecodeException("Отрицательная позиция чтения (pos=$start)")
         if (start >= data.size) throw DlmsDecodeException("Конец данных при чтении тега (pos=$start)")
         val tag = data[start].toInt() and 0xFF
         val pos = start + 1
@@ -46,7 +47,7 @@ class DlmsDecoder(private val data: ByteArray) {
             0x06 -> DlmsValue.U32(readUnsigned(pos, 4)) to pos + 4
             0x09 -> decodeOctets(pos) { DlmsValue.OctetStr(it) }
             0x0A -> decodeOctets(pos) { DlmsValue.VisibleStr(String(it, Charsets.US_ASCII)) }
-            0x0F -> DlmsValue.I8(data[pos].toInt()) to pos + 1
+            0x0F -> DlmsValue.I8(byteAt(pos).toByte().toInt()) to pos + 1
             0x10 -> DlmsValue.I16(readSigned(pos, 2).toInt()) to pos + 2
             0x11 -> DlmsValue.U8(byteAt(pos)) to pos + 1
             0x12 -> DlmsValue.U16(readUnsigned(pos, 2).toInt()) to pos + 2

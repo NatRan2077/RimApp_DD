@@ -112,6 +112,11 @@ class RealAkrosBufferTest {
     private fun applied(): MeterState =
         MeterState().also { it.applyBuffer(RealAkrosBuffer.readings(), "07200090", null, now) }
 
+    private fun appliedframes_AKROS_FULL(): MeterState =
+        MeterState().also {
+            it.applyBuffer(RealAkrosBuffer.readings(RealAkrosBuffer.frames_AKROS_FULL), "17200006", null, now)
+        }
+
     @Test
     fun relay_readFromMeter() {
         val relay = applied().relay.value
@@ -203,10 +208,12 @@ class RealAkrosBufferTest {
 
     //  Сеть при нулевой нагрузке: не только total
     // под вопросом пока
+    // бахнул новый полный буфер( недеюсь он последний )
+
 
     @Test
     fun network_zeroWithoutLoad_allFieldsPresent() {
-        val net = applied().network.value!!
+        val net = appliedframes_AKROS_FULL().network.value!!
 
         assertEquals(0.0, net.voltage.total, 0.0)
         assertEquals(0.0, net.current.total, 0.0)

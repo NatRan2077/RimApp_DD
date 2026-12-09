@@ -23,7 +23,7 @@ import javax.inject.Singleton
  * для каждого подключения начнёт писаться файл `<id>.hex`, а в раскрытой карточке журнала
  * появится кнопка «Лог байтов» (отправка .txt).
  */
-const val JOURNAL_RAW_LOG_ENABLED = false
+const val JOURNAL_RAW_LOG_ENABLED = true
 data class JournalLine(val label: String, val value: String)
 
 /**

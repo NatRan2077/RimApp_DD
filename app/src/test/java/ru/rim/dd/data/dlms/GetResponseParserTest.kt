@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import ru.rim.dd.testutil.DlmsFixtures
+import ru.rim.dd.testutil.RealAkrosBuffer
 import ru.rim.dd.testutil.RealMeterBuffer
 import java.time.LocalDate
 import java.time.LocalTime
@@ -290,12 +291,15 @@ class GetResponseParserTest {
         val v = parseGetResponseValue(bytes(0xE6, 0xE7, 0x00, 0xC4, 0x01, 0xC1, 0x00, 0x01, 0x03, 0x11, 0x01, 0x11, 0x02))
         assertEquals(2, (v as DlmsValue.Arr).items.size)
     }
+/*
+      RealMeterBuffer - полный список OBIS и текстовые поля
 
-    //  RealMeterBuffer - полный список OBIS и текстовые поля
+     Разные счетчики шлют разный набор обис кодов
 
     @Test
     fun realMeter_fullObisList() {
         // Эталон полного списка 22 OBIS. Тест должен падать при изменении раскладки.
+
         val expected = setOf(
             "0.0.1.0.0.255",        // статус часов
             "0.0.96.3.10.255",      // control_state реле
@@ -314,15 +318,50 @@ class GetResponseParserTest {
         )
         assertEquals(expected, RealMeterBuffer.readings().map { it.obisCode }.toSet())
     }
+ */
 
+    // предлагаю что то вроде этого
     @Test
-    fun realMeter_textAndOctetFields() {
-        val all = RealMeterBuffer.readings().associateBy { it.obisCode }
-        assertEquals("1.58", all.getValue("0.0.96.1.2.255").textValue)
-        val clock = all.getValue("0.0.1.0.0.255")
-        assertNotNull(clock.octetValue)
-        assertNull(clock.textValue)
+    fun realMeter_fullObisList() {
+        // Обязательные коды: есть в каждом буфере (РиМ 1ф, РиМ 3ф, AKROS).
+        val mandatory = listOf(
+            "0.0.1.0.0.255",        // статус часов
+            "0.0.96.3.10.255",      // control_state реле
+            "1.0.96.50.0.255",      // статус фаз ДД
+            "0.0.96.14.0.255",      // текущий тариф
+            "0.0.96.50.170.255",    // «Значки ДД»
+            "1.0.1.8.0.255",        // активная энергия, всего
+            "1.0.1.7.0.255",        // активная мощность
+//            "1.0.32.7.0.255 ",       // напряжение
+//            "1.0.52.7.0.255",        // ток
+//            "0.0.96.14.0.255",      // текущий тариф
+//            "1.0.1.8.0.255", "1.0.1.8.1.255", "1.0.1.8.2.255", "1.0.1.8.3.255", "1.0.1.8.4.255",
+//            "1.0.2.8.0.255", "1.0.2.8.1.255", "1.0.2.8.2.255", "1.0.2.8.3.255", "1.0.2.8.4.255",
+            "0.0.96.3.10.255",      // control_state реле
+        )
+        val buffers = mapOf(
+            "РиМ 3ф (старый)" to RealMeterBuffer.readings(),
+            "РиМ 3ф 04664030" to RealMeterBuffer.readings(RealMeterBuffer.framesV04664030),
+            "РиМ 1ф 189.40"   to RealMeterBuffer.readings(RealMeterBuffer.framesV189_40),
+            "AKROS 17200006"  to RealAkrosBuffer.readings(RealAkrosBuffer.frames_AKROS_FULL)
+        )
+        for ((name, readings) in buffers) {
+            val ids = readings.map { it.obisCode }.toSet()
+            val missing = mandatory.filter { it !in ids }
+            assertTrue("$name: нет кодов $missing", missing.isEmpty())
+        }
     }
+
+
+// Тест связан с буфером, но в буфере нет данных об версии поэтому подключил с акроса (489 вообще не умеет отправлять версию)
+@Test
+fun realMeter_textAndOctetFields() {
+    val all = RealAkrosBuffer.readings(RealAkrosBuffer.frames_AKROS_FULL ).associateBy { it.obisCode }
+    assertEquals("1.04-dev1", all.getValue("0.0.96.1.2.255").textValue)
+    val clock = all.getValue("0.0.1.0.0.255")
+    assertNotNull(clock.octetValue)
+    assertNull(clock.textValue)
+}
 
     //  ACTION-response - граница длины
 

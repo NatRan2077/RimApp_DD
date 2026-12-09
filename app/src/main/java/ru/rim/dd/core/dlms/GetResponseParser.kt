@@ -238,18 +238,18 @@ fun parseGetResponseValue(rawFrame: ByteArray): DlmsValue {
     val llcOffset = findLlcHeader(rawFrame)
         ?: throw DlmsDecodeException("В ответе не найден LLC-заголовок сервера (E6 E7 00)")
 
-    // llcOffset указывает на "E6" — далее 3 байта LLC, затем APDU
     var pos = llcOffset + 3
     if (pos + 4 > rawFrame.size) throw DlmsDecodeException("Ответ слишком короткий для GET-response APDU")
 
+    val serviceId = rawFrame[pos].toInt() and 0xFF
+    if (serviceId != 0xC4) throw DlmsDecodeException("Ожидался GET-response (0xC4), получено 0x%02X".format(serviceId))
+
     val choice = rawFrame[pos + 1].toInt() and 0xFF
     if (choice != 0x01) throw DlmsDecodeException("Ожидался get-response-normal (0x01), получено 0x%02X".format(choice))
-    pos += 3 // service-id, choice (get-response-normal = 0x01), invoke-id-and-priority
+    pos += 3
     val resultChoice = rawFrame[pos].toInt() and 0xFF
     pos += 1
     if (resultChoice != 0x00) {
-        // resultChoice=1: следом код Data-Access-Result (IEC 62056-6-2: 0=success, 1=hardware-fault,
-        // 4=object-undefined, 11=no-long-get-in-progress, 13=data-block-number-invalid...)
         val errorCode = rawFrame.getOrNull(pos)?.toInt()?.and(0xFF)
         throw DlmsDecodeException(
             if (errorCode != null) "Сервер вернул data-access-result, код ошибки 0x%02X (%d)".format(errorCode, errorCode)

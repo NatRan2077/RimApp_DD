@@ -181,15 +181,20 @@ class JournalRecorderTest {
         }
     }
 
+    /*
+    * Он падает потому, что в тесте подаются неполные OBIS-коды из трёх чисел ("1.8.1", "2.8.2", "3.8.3", "4.8.4", "1.8.0"),
+    * а после правки Reading.category коды такого вида получают категорию OTHER. energyLines отбрасывает все показания с OTHER,
+    * поэтому вместо четырёх строк приходит пустой список
+    * */
     @Test
     fun energyLines_coversAllEnergyCategories() {
         // Создаём Reading для всех категорий, которые нас интересуют
         val readings = listOf(
-            Reading("1.8.1", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false),
-            Reading("2.8.2", null, 2.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false),
-            Reading("3.8.3", 2, 3.0, Instant.parse("2026-11-24T08:23:00Z"), "квар·ч", false),
-            Reading("4.8.4", null, 4.0, Instant.parse("2026-11-24T08:23:00Z"), "квар·ч", false),
-            Reading("1.8.0", null, 5.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false)
+            Reading("1.0.1.8.1.255", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false),
+            Reading("1.0.2.8.0.255", null, 2.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false),
+            Reading("1.0.3.8.2.255", 2, 3.0, Instant.parse("2026-11-24T08:23:00Z"), "квар·ч", false),
+            Reading("1.0.4.8.0.255", null, 4.0, Instant.parse("2026-11-24T08:23:00Z"), "квар·ч", false),
+            Reading("1.0.9.8.0.255", null, 5.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false)   // не энергия → OTHER, в журнал не попадает
         )
 
         val lines = JournalRecorder.energyLines(readings).map { it.label to it.value }
@@ -229,8 +234,8 @@ class JournalRecorderTest {
     @Test
     fun energyLines_skipsRdch() {
         val readings = listOf(
-            Reading("1.8.1", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", true),
-            Reading("1.8.1", 1, 2.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false)
+            Reading("1.0.1.8.1.255", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", true),
+            Reading("1.0.1.8.1.255", 1, 2.0, Instant.parse("2026-11-24T08:23:00Z"), "кВт·ч", false)
         )
         val lines = JournalRecorder.energyLines(readings).map { it.label to it.value }
         assertEquals(listOf("A+ · Т1" to "2,000 кВт·ч"), lines)
@@ -268,7 +273,7 @@ class JournalRecorderTest {
 
     @Test
     fun energyLines_handlesNullUnitLabel() {
-        val r = Reading("1.8.1", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), null, false)
+        val r = Reading("1.0.1.8.1.255", 1, 1.0, Instant.parse("2026-11-24T08:23:00Z"), null, false)
         val lines = JournalRecorder.energyLines(listOf(r)).map { it.label to it.value }
         assertEquals(listOf("A+ · Т1" to "1,000"), lines)  // без единицы
     }
@@ -311,7 +316,7 @@ class JournalRecorderTest {
     @Test
     fun energyLines_roundsValueAtDecimalBoundary() {
         val reading = Reading(
-            "1.8.1",
+            "1.0.1.8.1.255",
             1,
             1.9999,
             Instant.parse("2026-11-24T08:23:00Z"),

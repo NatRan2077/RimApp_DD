@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.os.Build
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -37,11 +38,13 @@ internal class BleScanner(
         // Но телефоны с Bluetooth 4.x расширенных объявлений не умеют: запрос setLegacy(false) на них
         // у части сборок Android молча давал пустой поиск. Поэтому расширенный режим включаем только
         // там, где контроллер его поддерживает, а при отказе сканера возвращаемся к обычному.
-        var extended = adapter()?.isLeExtendedAdvertisingSupported == true
+        // isLeExtendedAdvertisingSupported и setLegacy появились в Android 8 (API 26): на Android 7 их нет.
+        var extended = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                adapter()?.isLeExtendedAdvertisingSupported == true
 
         fun settings(withExtended: Boolean): ScanSettings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .apply { if (withExtended) setLegacy(false) }
+            .apply { if (withExtended && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setLegacy(false) }
             .build()
 
         val callback = object : ScanCallback() {

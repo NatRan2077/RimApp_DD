@@ -50,8 +50,8 @@ class MeterState @Inject constructor() {
     }
 
     /**
-     * Раскладывает разобранный буфер индикации по состояниям. Что в буфере не пришло — не
-     * меняется. Возвращает серийный номер, который прибор сообщил сам (null — в этом буфере его нет).
+     * Раскладывает разобранный буфер индикации по состояниям. Показания и параметры сети
+     * при отсутствии в буфере очищаются; остальное, что не пришло, не меняется. Возвращает серийный номер, который прибор сообщил сам (null — в этом буфере его нет).
      */
     fun applyBuffer(
         all: List<ObisReading>,
@@ -62,8 +62,10 @@ class MeterState @Inject constructor() {
     ): String? {
         MeterBufferMapper.relayState(all, _relay.value)?.let { _relay.value = it }
         MeterBufferMapper.tamperState(all)?.let { _tamper.value = it }
-        MeterBufferMapper.energyReadings(all, now)?.let { _readings.value = it }
-        MeterBufferMapper.networkParams(all)?.let { _network.value = it }
+        // Показания и параметры сети: если прибор перестал присылать (на ПУ убрали индикацию),
+        // старые значения не держим — экран покажет «Нет данных».
+        _readings.value = MeterBufferMapper.energyReadings(all, now) ?: emptyList()
+        _network.value = MeterBufferMapper.networkParams(all)
         val infoResult = MeterBufferMapper.meterInfo(
             all = all,
             prev = _info.value,

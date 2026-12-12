@@ -7,6 +7,9 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.location.LocationManager
+import androidx.core.app.ActivityCompat
+import androidx.core.location.LocationManagerCompat
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,14 +74,33 @@ private val blePermissions: Array<String> =
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+/** Подсказка после отказа «навсегда» в разрешениях для поиска и подключения. */
+private val BLE_PERMISSION_HINT: String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        "Без разрешения «Устройства поблизости» приложение не может найти счётчик и подключиться к нему. " +
+                "Откройте настройки приложения, выберите «Разрешения» и включите его."
+    } else {
+        "Без разрешения «Геолокация» приложение не может найти счётчик по Bluetooth. " +
+                "Откройте настройки приложения, выберите «Разрешения» и включите геолокацию."
+    }
+
+private const val NOTIFICATION_PERMISSION_HINT =
+    "Без разрешения на уведомления запрос PIN-кода при сопряжении со счётчиком может не появиться. " +
+            "Откройте настройки приложения, выберите «Уведомления» и включите их."
+
+/** Подсказку про уведомления показываем один раз за запуск приложения. */
+private var notificationHintShown = false
+
 /**
- * На Android 9–11 поиск Bluetooth-устройств не работает при выключенной геолокации телефона: система
+ * На Android 6–11 поиск Bluetooth-устройств не работает при выключенной геолокации телефона: система
  * молча возвращает пустой список. С Android 12 доступ к поиску выдаётся отдельным разрешением.
  */
 private fun isLocationReady(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return true
     val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return true
-    return manager.isLocationEnabled
+    // LocationManager.isLocationEnabled есть только с Android 9 (API 28): на 7 и 8 вызов напрямую
+    // упал бы с NoSuchMethodError. Совместимая обёртка работает на всех версиях.
+    return LocationManagerCompat.isLocationEnabled(manager)
 }
 
 private fun isBluetoothEnabled(context: Context): Boolean =
@@ -103,11 +126,46 @@ fun PairingScreen(
             }
         )
     }
+    // Разрешение отклонено «навсегда» (дважды или «Больше не спрашивать»): системный запрос больше не
+    // покажется, и остаётся отправить пользователя в настройки приложения. Текст подсказки — в settingsHint.
+    var settingsHint by remember { mutableStateOf<String?>(null) }
+    fun isPermanentlyDenied(permission: String): Boolean {
+        val activity = context as? Activity ?: return false
+        return !ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { results -> permissionsGranted = results.values.all { it } }
+    ) { results ->
+        permissionsGranted = results.values.all { it }
+        val denied = results.filterValues { granted -> !granted }.keys
+        if (denied.any { isPermanentlyDenied(it) }) settingsHint = BLE_PERMISSION_HINT
+    }
+
+    // Android 13+: разрешение на уведомления запрашиваем один раз, когда Bluetooth-разрешения уже выданы.
+    // Отказ подключение не блокирует.
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Подсказку показываем один раз за запуск приложения, иначе она всплывала бы при каждом входе на экран.
+        if (!granted && !notificationHintShown && isPermanentlyDenied(Manifest.permission.POST_NOTIFICATIONS)) {
+            notificationHintShown = true
+            settingsHint = NOTIFICATION_PERMISSION_HINT
+        }
+    }
+    LaunchedEffect(permissionsGranted) {
+        if (permissionsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(state.isConnected) { if (state.isConnected) onConnected() }
+
+    // Пока идёт подключение, статус-бар показан: на Android 15 запрос PIN приходит уведомлением,
+    // а при скрытом статус-баре его не видно (окно ввода «не появляется»).
+    val mainActivity = context as? ru.rim.dd.MainActivity
+    LaunchedEffect(state.isConnecting) { mainActivity?.showStatusBarForPairing(state.isConnecting) }
+    DisposableEffect(Unit) { onDispose { mainActivity?.showStatusBarForPairing(false) } }
 
     // Проверка Bluetooth и геолокации перед поиском и подключением: если Bluetooth выключен — системный
     // запрос на включение, если выключена геолокация (Android 9–11) — подсказка с переходом в настройки.
@@ -137,6 +195,27 @@ fun PairingScreen(
     val lossNotice by viewModel.lossNotice.collectAsState()
 
     val canConnect = (selected != null || serial.length >= 8) && !state.isConnecting
+
+    settingsHint?.let { hint ->
+        AlertDialog(
+            onDismissRequest = { settingsHint = null },
+            containerColor = p.cardSurface,
+            shape = RimShapes.card,
+            title = { Text("Нужно разрешение", color = p.textPrimary, fontFamily = RimFonts.Raleway, fontWeight = FontWeight.Bold) },
+            text = { Text(hint, color = p.textSecondary, fontSize = 16.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    settingsHint = null
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                    )
+                }) { Text("Открыть настройки", color = p.accentText, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { settingsHint = null }) { Text("Позже", color = p.textSecondary) }
+            },
+        )
+    }
 
     if (showLocationDialog) {
         AlertDialog(
@@ -283,7 +362,7 @@ fun PairingScreen(
                     if (state.isConnecting) {
                         Text(
                             "Если появится запрос сопряжения — введите PIN-код прибора. " +
-                                    "На некоторых телефонах запрос приходит уведомлением: откройте его.",
+                                    "На некоторых телефонах (например, Android 15) запрос приходит уведомлением: потяните шторку вниз и откройте его.",
                             color = p.textSecondary, fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp),
                         )
                     }

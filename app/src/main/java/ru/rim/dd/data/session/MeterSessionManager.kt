@@ -257,15 +257,32 @@ class MeterSessionManager @Inject constructor(
         try {
             dlms.createClient()
             startTransportPump()
-            if (!establishSessionAndReadFirst()) {
+            // «Запрос отправлен» ещё не значит «данные получены»: прибор, у которого пропало питание
+            // посреди подключения, отвечает пустотой, и приложение оставалось «подключённым» без
+            // данных. Нужен реально разобранный буфер (с несколькими повторами), иначе — ошибка.
+            if (!establishSessionAndReadFirst() || !firstBufferReceived()) {
+                AppLog.w(TAG, "Первое чтение буфера не дало данных ($lastProtocolError) — подключение отменяется")
                 stopTransportPump()
                 ble.disconnect()
-                throw IllegalStateException(lastProtocolError ?: "неизвестная ошибка")
+                throw IllegalStateException(CONNECT_NO_DATA_MESSAGE)
             }
         } catch (ex: Exception) {
             withContext(NonCancellable + dispatchers.io) { journal.discard() }
             throw ex
         }
+    }
+
+    /**
+     * true, если последнее чтение буфера дало разобранные данные. Первый ответ может прийти
+     * пустым, пока счётчик поднимает сеанс, поэтому до [FIRST_READ_RETRIES] раз перечитываем.
+     */
+    private suspend fun firstBufferReceived(): Boolean {
+        repeat(FIRST_READ_RETRIES) {
+            if (consecutiveEmptyOrFailedReads == 0) return true
+            delay(FIRST_READ_RETRY_DELAY_MS)
+            readMainBuffer()
+        }
+        return consecutiveEmptyOrFailedReads == 0
     }
 
     /**
@@ -506,6 +523,13 @@ class MeterSessionManager @Inject constructor(
 
         /** Пауза перед пересборкой сеанса после восстановления GATT (см. reestablishProtocolSession). */
         const val RECONNECT_SETTLE_DELAY_MS = 1_500L
+
+        /** Сколько раз перечитываем буфер, если при подключении ответ пришёл пустым. */
+        const val FIRST_READ_RETRIES = 3
+        const val FIRST_READ_RETRY_DELAY_MS = 700L
+
+        const val CONNECT_NO_DATA_MESSAGE =
+            "Не удалось подключиться к прибору: нет ответа. Проверьте питание прибора и повторите попытку"
 
         /** Пауза между попыткой без ассоциации и ассоциацией AKROS, чтобы запоздавшие ответы не попали в новый сеанс. */
         const val AKROS_FALLBACK_SETTLE_DELAY_MS = 300L

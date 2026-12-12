@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import ru.rim.dd.core.model.MeterInfo
 import ru.rim.dd.core.model.NetworkParams
-import ru.rim.dd.core.model.PhaseValues
 import ru.rim.dd.core.model.Reading
 import ru.rim.dd.core.model.TamperState
 import ru.rim.dd.data.mapper.MeterBufferMapper
@@ -23,13 +22,7 @@ class MeterDataRepositoryImpl @Inject constructor(
 
     override suspend fun refreshReadings() = session.refresh()
 
-    override fun networkParams(): Flow<NetworkParams> = state.network.map {
-        it ?: NetworkParams(
-            voltage = PhaseValues(0.0),
-            current = PhaseValues(0.0),
-            power = PhaseValues(0.0),
-        )
-    }
+    override fun networkParams(): Flow<NetworkParams?> = state.network
 
     override fun meterInfo(): Flow<MeterInfo> =
         state.info.map { it ?: MeterBufferMapper.blankMeterInfo(session.activeSerialNumber) }

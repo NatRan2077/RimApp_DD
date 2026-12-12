@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import no.nordicsemi.android.ble.exception.RequestFailedException
 import no.nordicsemi.android.ble.observer.ConnectionObserver
 import ru.rim.dd.core.coroutines.DispatcherProvider
 import ru.rim.dd.core.log.AppLog
@@ -189,13 +190,53 @@ class MeterBleClient @Inject constructor(
         } catch (ex: Exception) {
             val hint = bondRecovery.hint
             if (hint != null) throw IllegalStateException(hint)
-            throw ex
+            // Nordic бросает RequestFailedException / DeviceDisconnectedException с техническим текстом
+            // («Request failed with status 19»). Пользователю — понятная причина.
+            val status = (ex as? RequestFailedException)?.status
+            AppLog.w("MeterBleClient", "Подключение к ${device.address} не удалось: ${ex.javaClass.simpleName}: ${ex.message}, status=$status")
+            userInitiatedDisconnect = true
+            reconnectJob?.cancel()
+            // Неверный PIN: прибор (19) или телефон (22) рвёт связь посреди сопряжения, либо шифрование
+            // отклонено (5, 15). Ненастоящая связь после такой попытки остаётся в системе: следующее
+            // подключение шло бы без запроса PIN и не работало — поэтому удаляем её, чтобы PIN спросили снова.
+            val pairingFailed = status in PAIRING_FAILURE_STATUSES
+            if (pairingFailed) removeBondQuietly(device)
+            gattManager?.disconnect()?.enqueue()
+            gattManager = null
+            _connectionState.value = ConnectionState.Idle
+            _signalStrengthDbm.value = null
+            throw IllegalStateException(if (pairingFailed) WRONG_PIN_MESSAGE else CONNECT_FAILED_MESSAGE, ex)
         } finally {
             runCatching { context.unregisterReceiver(receiver) }
         }
     }
 
     private class BondRejectedException : Exception()
+
+    /** Удаляет сопряжение с прибором (скрытый метод removeBond); ошибки только пишет в лог. */
+    @SuppressLint("MissingPermission")
+    private fun removeBondQuietly(device: BluetoothDevice) {
+        try {
+            val removed = device.javaClass.getMethod("removeBond").invoke(device) as? Boolean ?: false
+            AppLog.d("MeterBleClient", "removeBond(${device.address}) после неудачного сопряжения: $removed")
+        } catch (ex: Exception) {
+            AppLog.w("MeterBleClient", "removeBond недоступен: ${ex.message}")
+        }
+    }
+
+    private companion object {
+        /**
+         * Коды GATT, которыми заканчивается неудачное сопряжение: 19 (0x13) — прибор оборвал связь,
+         * 22 (0x16) — оборвал телефон, 5 — недостаточно аутентификации, 15 (0x0F) — недостаточно шифрования.
+         */
+        val PAIRING_FAILURE_STATUSES = setOf(19, 22, 5, 15)
+
+        const val WRONG_PIN_MESSAGE =
+            "Не удалось выполнить сопряжение: неверный PIN-код. Проверьте PIN прибора и повторите подключение"
+
+        const val CONNECT_FAILED_MESSAGE =
+            "Не удалось подключиться к прибору. Проверьте, что он включён и находится рядом"
+    }
 
     private fun bondStateName(state: Int): String = when (state) {
         BluetoothDevice.BOND_NONE -> "не сопряжён"

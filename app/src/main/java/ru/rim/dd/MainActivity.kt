@@ -33,9 +33,19 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) hideStatusBar()
     }
 
+    /** true, пока идёт подключение: запрос PIN приходит уведомлением, а при скрытом статус-баре его не видно. */
+    private var statusBarForPairing = false
+
+    /** Экран подключения: на время сопряжения показывает статус-бар (Android 15 даёт запрос PIN уведомлением). */
+    fun showStatusBarForPairing(visible: Boolean) {
+        statusBarForPairing = visible
+        hideStatusBar()
+    }
+
     private fun hideStatusBar() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.statusBars())
+        if (statusBarForPairing) controller.show(WindowInsetsCompat.Type.statusBars())
+        else controller.hide(WindowInsetsCompat.Type.statusBars())
     }
 }

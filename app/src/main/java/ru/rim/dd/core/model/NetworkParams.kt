@@ -8,6 +8,9 @@ data class PhaseValues(
     val l3: Double? = null,
 ) {
     val isThreePhase: Boolean get() = l1 != null && l2 != null && l3 != null
+
+    /** Пришла хотя бы одна фаза: признак трёхфазного ПУ даже когда часть фаз не прислана. */
+    val hasAnyPhase: Boolean get() = l1 != null || l2 != null || l3 != null
 }
 
 /**
@@ -32,4 +35,12 @@ data class NetworkParams(
     val apparentPowerKva: Double? = null,  // OBIS 1.0.9.7.0.255
     val neutralCurrentA: Double? = null,   // OBIS 1.0.91.7.0.255
     val lineVoltages: LineVoltages? = null, // междуфазные напряжения (трёхфазные ПУ)
+    // Пришло ли значение от прибора. Если индикацию напряжения/тока/мощности на ПУ убрали, в
+    // voltage/current/power остаётся 0.0 — экран по этим флагам пишет «Нет данных», а не ноль.
+    // Реактивная (квар) и полная (кВА) мощность по фазам; null — прибор их не присылает.
+    val reactivePowerPhases: PhaseValues? = null,
+    val apparentPowerPhases: PhaseValues? = null,
+    val hasVoltage: Boolean = true,
+    val hasCurrent: Boolean = true,
+    val hasPower: Boolean = true,
 )

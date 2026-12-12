@@ -184,6 +184,11 @@ object MeterBufferMapper {
             neutralCurrentA = all.byObis("1.0.91.7.0.255")?.value,
             cosPhi = cosPhi,
             lineVoltages = lineVoltages,
+            reactivePowerPhases = reactivePower,
+            apparentPowerPhases = apparentPower,
+            hasVoltage = voltage != null,
+            hasCurrent = current != null,
+            hasPower = power != null,
         )
     }
 

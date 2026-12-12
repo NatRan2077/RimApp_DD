@@ -50,6 +50,13 @@ class PairingViewModel @Inject constructor(
 
     private var scanJob: Job? = null
 
+    /**
+     * Текущая попытка подключения. isConnecting в uiState выставляется синхронно, но кнопка на
+     * экране перерисовывается позже — быстрые нажатия успевали запустить несколько подключений
+     * параллельно (каждое создавало свой GATT и протокольный сеанс, прибор оставался без данных).
+     */
+    private var connectJob: Job? = null
+
     fun reportError(message: String) {
         _uiState.value = _uiState.value.copy(errorMessage = message)
     }
@@ -103,8 +110,9 @@ class PairingViewModel @Inject constructor(
     }
 
     fun selectDevice(device: BleDevice, pin: String, remember: Boolean) {
+        if (connectJob?.isActive == true) return
         _uiState.value = _uiState.value.copy(isConnecting = true, errorMessage = null)
-        viewModelScope.launch {
+        connectJob = viewModelScope.launch {
             stopScanAndAwait()
             runCatching { repository.connectByAddress(device.address, pin, remember, device.name) }
                 .onSuccess { _uiState.value = _uiState.value.copy(isConnecting = false, isConnected = true) }
@@ -115,8 +123,9 @@ class PairingViewModel @Inject constructor(
     }
 
     fun connectByNumber(serialNumber: String, pin: String, remember: Boolean) {
+        if (connectJob?.isActive == true) return
         _uiState.value = _uiState.value.copy(isConnecting = true, errorMessage = null)
-        viewModelScope.launch {
+        connectJob = viewModelScope.launch {
             deviceStore.addRecentEnteredSerial(serialNumber)
             stopScanAndAwait()
             runCatching { repository.connectBySerialNumber(serialNumber, pin, remember) }

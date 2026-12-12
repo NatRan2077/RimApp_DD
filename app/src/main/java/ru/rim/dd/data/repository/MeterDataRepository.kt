@@ -13,7 +13,8 @@ interface MeterDataRepository {
     /** Кнопка «Обновить»: один GET буфера обновляет показания, сеть и инфо. */
     suspend fun refreshReadings()
 
-    fun networkParams(): Flow<NetworkParams>
+    /** null — параметров сети от прибора нет (экран показывает «Нет данных»). */
+    fun networkParams(): Flow<NetworkParams?>
 
     fun meterInfo(): Flow<MeterInfo>
 

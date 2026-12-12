@@ -102,8 +102,8 @@ data class TamperState(
             }
 
             return TamperState(
-                cover = bit(0x01),
-                meter = bit(0x02),
+                cover = bit(0x02),
+                meter = bit(0x01),
                 magnet = bit(0x04),
                 battery = bit(0x08),
                 rf = bit(0x10),

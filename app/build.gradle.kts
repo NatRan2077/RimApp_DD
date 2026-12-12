@@ -14,7 +14,7 @@ android {
 
     defaultConfig {
         applicationId = "ru.rim.dd"
-        minSdk = 28
+        minSdk = 24
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
@@ -44,6 +44,14 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+        resources {
+            excludes += setOf(
+                "META-INF/LICENSE.md",
+                "META-INF/LICENSE-notice.md",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+            )
+        }
     }
 
     buildTypes {
@@ -59,6 +67,7 @@ android {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -69,6 +78,7 @@ android {
 
 dependencies {
     implementation("junit:junit:4.12")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
     // ---- Compose ----
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)

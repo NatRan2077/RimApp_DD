@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import ru.rim.dd.core.model.NetworkParams
-import ru.rim.dd.core.model.PhaseValues
 import ru.rim.dd.core.model.RelaySource
 import ru.rim.dd.core.model.RelayState
 import ru.rim.dd.data.repository.MeterDataRepository
@@ -25,11 +24,9 @@ class NetworkViewModel @Inject constructor(
     private val relay: RelayRepository,
 ) : ViewModel() {
 
-    val networkParams: StateFlow<NetworkParams> = meterData.networkParams()
-        .stateIn(
-            viewModelScope, SharingStarted.WhileSubscribed(5_000),
-            NetworkParams(PhaseValues(0.0), PhaseValues(0.0), PhaseValues(0.0)),
-        )
+    /** null — прибор ещё не прислал параметров сети: экран пишет «Нет данных», а не нули. */
+    val networkParams: StateFlow<NetworkParams?> = meterData.networkParams()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val relayState: StateFlow<RelayState> = relay.relayState()
         .stateIn(

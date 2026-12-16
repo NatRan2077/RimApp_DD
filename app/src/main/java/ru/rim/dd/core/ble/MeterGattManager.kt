@@ -185,30 +185,46 @@ internal class MeterGattManager(
         return null
     }
 
+    /** initialize() дошёл до конца: GATT поднят, сервисы найдены (сопряжение/шифрование — дальше). */
+    @Volatile private var initializeReached = false
+
+    /** notify на TX включён: шифрованный обмен с прибором реально работает. */
+    @Volatile private var notifyEnabled = false
+
+    /**
+     * Связь поднялась, но шифрованный обмен не состоялся (notify не включён). Если при этом система
+     * считает прибор сопряжённым — ключи, скорее всего, устарели (на приборе сменили PIN или сбросили связь).
+     */
+    val linkUpWithoutNotify: Boolean get() = initializeReached && !notifyEnabled
+
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     override fun initialize() {
+        initializeReached = true
+        notifyEnabled = false
         requestMtu(247)
             .done { mtu -> AppLog.d("MeterGattManager", "MTU согласован: $mtu") }
             .fail { _, status -> AppLog.w("MeterGattManager", "requestMtu не удался, status=$status (не критично — .split() всё равно спасёт большие записи)") }
             .enqueue()
-        // Как у пульта: AKROS принимает данные только после сопряжения (LE Secure Connections с
-        // PIN, при legacy-сопряжении разрывает связь с кодом 0x13), а notify включается уже ПОСЛЕ
-        // него. PIN запрашивает системное окно Android. Очередь Nordic выполняется по порядку, так
-        // что enableNotifications() ниже стартует только когда bond установлен. Явный createBond()
-        // (только если связи ещё нет), а не ensureBond(): на ensureBond() очередь после сопряжения
-        // зависала — запрос не завершался, хотя bond уже был создан.
-        if (isAkrosPeer()) {
-            val alreadyBonded = bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED
-            AppLog.d(
-                "MeterGattManager",
-                "AKROS: сопряжение, уже сопряжены=$alreadyBonded (состояние системы: ${bluetoothDevice?.bondState})",
-            )
-            if (!alreadyBonded) {
-                createBond()
-                    .done { AppLog.d("MeterGattManager", "AKROS: сопряжение выполнено") }
-                    .fail { _, status -> AppLog.e("MeterGattManager", "AKROS: сопряжение не удалось, status=$status") }
-                    .enqueue()
-            }
+        // Как у пульта: прибор принимает данные только после сопряжения (LE Secure Connections с PIN у
+        // AKROS; при legacy-сопряжении он разрывает связь с кодом 0x13), а notify включается уже ПОСЛЕ
+        // него. PIN запрашивает системное окно Android. Очередь Nordic выполняется по порядку, так что
+        // enableNotifications() ниже стартует только когда bond установлен. Явный createBond() (только
+        // если связи ещё нет), а не ensureBond(): на ensureBond() очередь после сопряжения зависала —
+        // запрос не завершался, хотя bond уже был создан.
+        // Явно сопрягаем не только AKROS, но и обычные РиМ: на Android 15 стек сам сопряжение не
+        // запускает (запись в CCCD уходит, ответа нет, окна PIN нет), а из настроек Bluetooth
+        // сопряжение с тем же прибором проходит.
+        val alreadyBonded = bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED
+        AppLog.d(
+            "MeterGattManager",
+            "${if (isAkrosPeer()) "AKROS" else "РиМ"}: сопряжение, уже сопряжены=$alreadyBonded " +
+                    "(состояние системы: ${bluetoothDevice?.bondState})",
+        )
+        if (!alreadyBonded) {
+            createBond()
+                .done { AppLog.d("MeterGattManager", "Сопряжение выполнено") }
+                .fail { _, status -> AppLog.e("MeterGattManager", "Сопряжение не удалось, status=$status") }
+                .enqueue()
         }
         setNotificationCallback(txCharacteristic).with { _, data ->
             data.value?.let {
@@ -224,12 +240,15 @@ internal class MeterGattManager(
         }
         enableNotifications(txCharacteristic)
             .before { AppLog.d("MeterGattManager", "Включаем notify на TX") }
-            .done { AppLog.d("MeterGattManager", "Notifications на TX включены успешно") }
+            .done {
+                notifyEnabled = true
+                AppLog.d("MeterGattManager", "Notifications на TX включены успешно")
+            }
             .fail { _, status ->
                 AppLog.e("MeterGattManager", "enableNotifications провалился, status=$status")
-                // У AKROS notify доступен только по шифрованной связи: отказ при «сопряжённом» приборе
+                // Notify доступен только по шифрованной связи: отказ при «сопряжённом» приборе
                 // значит, что ключи не подходят — запрос PIN сам не появится, связь надо пересоздать.
-                if (isAkrosPeer() && bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED) {
+                if (bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED) {
                     onEncryptionFailure()
                 }
             }

@@ -112,18 +112,19 @@ class MeterStateTest {
 
     @Test
     fun partialBuffer_keepsFieldsNotPresent() {
-        // Задумка (комментарий к MeterState): разбор сохраняет прежнее значение для
-        // не пришедших полей. Сначала полный буфер, потом- только энергия.
+        // Разбор сохраняет прежнее значение для не пришедших полей (температура, пломбы),
+        // КРОМЕ показаний и параметров сети: их прибор мог убрать с индикации, и «последнее
+        // значение» вводило бы в заблуждение — экран показывает «Нет данных».
         state.applyBuffer(RealMeterBuffer.readings(), "04314652", null, now)
+        assertNotNull("в полном буфере сеть есть", state.network.value)
         val temperature = state.info.value!!.temperatureC
-        val network = state.network.value
         val tamper = state.tamper.value
 
         val onlyEnergy = RealMeterBuffer.readings().filter { it.obisCode == "1.0.1.8.1.255" }
         state.applyBuffer(onlyEnergy, "04314652", null, now.plusSeconds(5))
 
         assertEquals("температура не пришла — прежняя", temperature, state.info.value!!.temperatureC)
-        assertEquals("сеть не пришла — прежняя", network, state.network.value)
+        assertNull("сеть не пришла — «нет данных»", state.network.value)
         assertEquals("пломбы не пришли — прежние", tamper, state.tamper.value)
         assertEquals("энергия обновилась", 1.74,
             state.readings.value.first { it.obisId == "1.0.1.8.1.255" }.valueKwh, 1e-9)

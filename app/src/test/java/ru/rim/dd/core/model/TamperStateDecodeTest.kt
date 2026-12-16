@@ -30,27 +30,27 @@ class TamperStateDecodeTest {
 
     @Test
     fun coverOpen_isActive_andRaisesAnyActive() {
-        val s = decode(0x00410000)
+        val s = decode(0x00420000)  // Исправления так как клемы поменяны местми
         assertEquals(TamperCondition.ACTIVE, s.cover)
         assertTrue(s.anyActive)
     }
 
     @Test
     fun coverWasOpened_isFlagOnly_notAnActiveAlarm() {
-        val s = decode(0x00400100)
+        val s = decode(0x00400200) // / Исправления так как клемы поменяны местми
         assertEquals(TamperCondition.FLAG, s.cover)
         assertFalse("«было, сейчас нет» не считается активной аварией", s.anyActive)
     }
 
     @Test
     fun eachSensorHasItsOwnBit() {
-        assertEquals(TamperCondition.ACTIVE, decode(0x00420000).meter)
+        assertEquals(TamperCondition.ACTIVE, decode(0x00410000).meter)
         assertEquals(TamperCondition.ACTIVE, decode(0x00440000).magnet)
         assertEquals(TamperCondition.ACTIVE, decode(0x00480000).battery)
         assertEquals(TamperCondition.ACTIVE, decode(0x00500000).rf)
         assertEquals(TamperCondition.ACTIVE, decode(0x00600000).selfDiagnosticsFault)
 
-        assertEquals(TamperCondition.FLAG, decode(0x00400200).meter)
+        assertEquals(TamperCondition.FLAG, decode(0x00400100).meter)
         assertEquals(TamperCondition.FLAG, decode(0x00400400).magnet)
         assertEquals(TamperCondition.FLAG, decode(0x00400800).battery)
         assertEquals(TamperCondition.FLAG, decode(0x00401000).rf)
@@ -93,9 +93,11 @@ class TamperStateDecodeTest {
     @Test
     fun realMeterValue_fromLog() {
         // 826871552 = 0x31490F00 — значение из настоящего буфера РиМ (см. RealMeterBuffer).
+
         val s = decode(826871552L)
         assertEquals(1, s.lcdVersion)
-        assertEquals(TamperCondition.ACTIVE, s.cover)
+        assertEquals(TamperCondition.ACTIVE, s.meter)     // пломба клеммника — бит 0, активно
+        assertEquals(TamperCondition.FLAG, s.cover)       // пломба корпуса — бит 1, только «было»
         assertEquals(TamperCondition.ACTIVE, s.battery)
         assertEquals(TamperCondition.ACTIVE, s.eqi)
         assertEquals(TamperCondition.FLAG, s.unbalance)
@@ -135,12 +137,12 @@ class TamperStateDecodeTest {
 fun activeWinsOverFlag_forAllSensors() {
     assertEquals(
         TamperCondition.ACTIVE,
-        decode(0x00410100).cover
+        decode(0x00420200).cover
     )
 
     assertEquals(
         TamperCondition.ACTIVE,
-        decode(0x00420200).meter
+        decode(0x00410100).meter
     )
 
     assertEquals(

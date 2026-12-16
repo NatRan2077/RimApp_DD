@@ -177,6 +177,7 @@ fun InfoScreen(showObis: Boolean, viewModel: InfoViewModel = hiltViewModel()) {
                 SensorGroup("Пломбы") {
                     SensorRow("Пломба корпуса", tamper.cover, false)
                     SensorRow("Пломба клеммника", tamper.meter, false)
+                    SensorRow("Пломба МС", tamper.battery, false)
                 }
             }
             SensorGroup("Датчики воздействия") {
@@ -185,7 +186,6 @@ fun InfoScreen(showObis: Boolean, viewModel: InfoViewModel = hiltViewModel()) {
             }
             if (full) {
                 SensorGroup("Состояние прибора") {
-                    SensorRow("Батарея", tamper.battery, false)
                     SensorRow("Самодиагностика", tamper.selfDiagnosticsFault, false)
                     if (tamper.powerLimitExceeded) SensorRow("ПЛМ", TamperCondition.ACTIVE, false)
                 }

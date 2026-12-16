@@ -203,7 +203,7 @@ private fun EnergyCard(
     // Только реально пришедшие тарифы (отсутствующие в буфере не показываем).
     val presentTariffs = items.mapNotNull { it.tariff }.distinct().sorted()
     val hasTariffs = presentTariffs.isNotEmpty()
-    val totalText = formatNumber(total(items), 3)
+    val totalText = formatNumber(total(items), 2)
 
     Row(
         modifier = Modifier
@@ -261,7 +261,7 @@ private fun EnergyCard(
                                 MonoText("${spec.obisBase}.$t.$period", color = p.textFaint, fontSize = 12.sp, weight = FontWeight.Normal)
                             }
                         }
-                        MonoText(formatNumber(value, 3), color = p.textPrimary, fontSize = 23.sp, weight = FontWeight.Medium)
+                        MonoText(formatNumber(value, 2), color = p.textPrimary, fontSize = 23.sp, weight = FontWeight.Medium)
                     }
                 }
             }

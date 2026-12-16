@@ -19,6 +19,9 @@ internal class BondRecovery {
     var hint: String? = null
         private set
 
+    /** Восстановление уже запускалось в этом подключении (старая связь признана устаревшей). */
+    val triggered: Boolean get() = handled
+
     /** Новое подключение: можно снова пробовать восстановление. */
     fun reset() {
         handled = false

@@ -12,6 +12,31 @@ fun formatNumber(value: Double, decimals: Int): String {
     val s = String.format(Locale.US, "%,.${decimals}f", value)
     return s.replace(",", "\u0000").replace(".", ",").replace("\u0000", " ")
 }
+/**
+ * Время работы прибора → секунды. Единицу задаёт сам прибор (scaler_unit): «сут», «ч», «мин», «с».
+ * Если единица не пришла, значение считаем секундами (так отдают обычные РиМ).
+ */
+fun operatingTimeSeconds(value: Double, unitLabel: String?): Long {
+    val perUnit = when (unitLabel?.trim()) {
+        "сут" -> 86_400.0
+        "ч" -> 3_600.0
+        "мин" -> 60.0
+        else -> 1.0
+    }
+    return Math.round(value * perUnit)
+}
+
+/**
+ * «12 д 5 ч 30 мин». Короче суток — null: строку «Время работы» тогда не показываем.
+ */
+fun formatOperatingTime(totalSeconds: Long): String? {
+    if (totalSeconds < 86_400) return null
+    val d = totalSeconds / 86_400
+    val h = (totalSeconds % 86_400) / 3_600
+    val m = (totalSeconds % 3_600) / 60
+    return "$d д $h ч $m мин"
+}
+
 /** Формат вывода времени работы прибора день часы минуты секунды.  */
 fun formatUptime(totalSeconds: Long): String {
     val d = totalSeconds / 86_400

@@ -57,6 +57,8 @@ import ru.rim.dd.ui.components.SectionLabel
 import ru.rim.dd.ui.components.StatusChip
 import ru.rim.dd.ui.components.formatDate
 import ru.rim.dd.ui.components.formatNumber
+import ru.rim.dd.ui.components.formatOperatingTime
+import ru.rim.dd.ui.components.operatingTimeSeconds
 import ru.rim.dd.ui.components.formatTime
 import ru.rim.dd.ui.components.tariffLabel
 import ru.rim.dd.ui.theme.RimError
@@ -108,12 +110,13 @@ fun InfoScreen(showObis: Boolean, viewModel: InfoViewModel = hiltViewModel()) {
             inf.deviceTime?.let { add { InfoRow("Время прибора", formatTime(it), inf.deviceTimeObis, showObis, mono = true) } }
             inf.firmwareVersion.takeIf { it.isNotBlank() && it != "—" }?.let { add { InfoRow("Версия ПО", it, inf.firmwareVersionObis, showObis) } }
             inf.currentTariff?.let { add { InfoRow("Текущий тариф", tariffLabel(it), "0.0.96.14.0.255", showObis) } }
-            inf.operatingTime?.let { t ->
-                add {
-                    val unit = inf.operatingTimeUnit?.let { u -> " $u" } ?: ""
-                    InfoRow("Время работы", "${formatNumber(t, 0)}$unit", "0.0.96.8.0.255", showObis, mono = true)
+            // Прибор отдаёт время работы в секундах (или в единице из scaler_unit) — показываем «д ч мин».
+            // Меньше суток — строку не показываем.
+            inf.operatingTime
+                ?.let { t -> formatOperatingTime(operatingTimeSeconds(t, inf.operatingTimeUnit)) }
+                ?.let { text ->
+                    add { InfoRow("Время работы", text, "0.0.96.8.0.255", showObis, mono = true) }
                 }
-            }
             inf.hdlcP1?.let { add { InfoRow("HDLC P1", it, "0.0.22.0.0.255", showObis, mono = true) } }
             inf.hdlcP2?.let { add { InfoRow("HDLC P2", it, "0.1.22.0.0.255", showObis, mono = true) } }
             inf.hdlcP3?.let { add { InfoRow("HDLC P3", it, "0.2.22.0.0.255", showObis, mono = true) } }

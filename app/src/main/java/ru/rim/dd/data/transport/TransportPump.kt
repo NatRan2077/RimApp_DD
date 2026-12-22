@@ -1,5 +1,6 @@
 package ru.rim.dd.data.transport
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -8,6 +9,7 @@ import kotlinx.coroutines.launch
 import ru.rim.dd.core.ble.MeterTransport
 import ru.rim.dd.core.bridge.NativeDlmsApi
 import ru.rim.dd.core.coroutines.DispatcherProvider
+import ru.rim.dd.core.log.AppLog
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,7 +24,11 @@ class TransportPump @Inject constructor(
     private val spodes: NativeDlmsApi,
     dispatchers: DispatcherProvider,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
+
+    private val errorHandler = CoroutineExceptionHandler { _, ex ->
+        AppLog.e("TransportPump", "Насос остановлен: ${ex.message}", ex)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.default + errorHandler)
     private var job: Job? = null
 
     val isActive: Boolean get() = job?.isActive == true

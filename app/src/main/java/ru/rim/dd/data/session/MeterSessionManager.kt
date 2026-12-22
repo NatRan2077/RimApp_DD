@@ -1,11 +1,13 @@
 package ru.rim.dd.data.session
 
 import ru.rim.dd.core.log.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,6 +69,13 @@ class MeterSessionManager @Inject constructor(
     private var autoRefreshJob: Job? = null
 
     /**
+     * Текущая пересборка сеанса после автопереподключения. Должна быть одна: при частых обрывах
+     * несколько пересборок шли внахлёст, пересоздавали нативный клиент друг под другом, и
+     * новый сеанс сбивался — связь рвалась снова.
+     */
+    private var reestablishJob: Job? = null
+
+    /**
      * Нативный SpodesClient не потокобезопасен (счётчики HDLC-кадров, общий буфер), а запросы
      * идут из нескольких источников: автообновление, кнопка «Обновить», команды реле.
      * Поэтому весь протокольный обмен сериализован. Mutex не реентерабелен — лок берётся один
@@ -113,6 +122,7 @@ class MeterSessionManager @Inject constructor(
         scope.launch {
             ble.unexpectedDisconnects.collect {
                 AppLog.w(TAG, "Обнаружен неожиданный разрыв связи — останавливаем протокольный обмен, ждём автопереподключения BLE")
+                reestablishJob?.cancel()
                 stopTransportPump()
             }
         }
@@ -139,6 +149,10 @@ class MeterSessionManager @Inject constructor(
      * сохраняет прежнее значение для не пришедших полей.
      */
     private fun resetSessionData() {
+        reestablishJob?.cancel()
+        // Флаг мог остаться от прошлой неудачной попытки: тогда новое подключение приняли бы за
+        // автовосстановление и запустили второй сеанс параллельно основному.
+        protocolSessionEstablished = false
         state.reset()
         dlms.resetDescription()
         activeSerialNumber = null
@@ -231,6 +245,7 @@ class MeterSessionManager @Inject constructor(
      * сбрасывается, чтобы следующее явное подключение не приняли за автовосстановление.
      */
     suspend fun disconnect() {
+        reestablishJob?.cancel()
         stopTransportPump()
         protocolMutex.withLock { withContext(dispatchers.io) { dlms.destroyClient() } }
         ble.disconnect()
@@ -255,7 +270,8 @@ class MeterSessionManager @Inject constructor(
         // Карточка журнала и лог байтов заводятся до первого обмена; при неудаче удаляются.
         withContext(dispatchers.io) { journal.begin() }
         try {
-            dlms.createClient()
+            // Под локом: чтение прошлого сеанса могло ещё не закончиться, а создание удаляет старый клиент.
+            protocolMutex.withLock { withContext(dispatchers.io) { dlms.createClient() } }
             startTransportPump()
             // «Запрос отправлен» ещё не значит «данные получены»: прибор, у которого пропало питание
             // посреди подключения, отвечает пустотой, и приложение оставалось «подключённым» без
@@ -488,12 +504,17 @@ class MeterSessionManager @Inject constructor(
      * счётчик неудач сам вызовет forceReconnect().
      */
     private fun reestablishProtocolSession() {
-        scope.launch {
+        reestablishJob?.cancel()
+        reestablishJob = scope.launch {
             try {
                 delay(RECONNECT_SETTLE_DELAY_MS)
+                // За время паузы связь могла снова пропасть или пользователь отключился.
+                if (ble.connectionState.value !is ConnectionState.Connected) return@launch
                 protocolMutex.withLock { withContext(dispatchers.io) { dlms.recreateClient() } }
+                ensureActive()
                 startTransportPump()
                 val connected = establishSessionAndReadFirst()
+                ensureActive()
                 startAutoRefresh()
                 if (connected) {
                     AppLog.d(TAG, "Протокольный сеанс восстановлен после автопереподключения")
@@ -504,6 +525,8 @@ class MeterSessionManager @Inject constructor(
                                 "автообновление всё равно запущено и будет повторять попытки",
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 AppLog.e(TAG, "Восстановление сеанса после автопереподключения не удалось: ${ex.message}", ex)
             }

@@ -96,6 +96,13 @@ class MeterBleClient @Inject constructor(
      */
     private var nextReconnectExtraDelayMs: Long = 0
 
+    /** Идёт первое подключение: обрывы внутри него обрабатывает [awaitConnectWatchingBond], а не цикл. */
+    @Volatile
+    private var initialConnect = false
+
+    /** Сколько раз подряд автопереподключение поднимало связь, но шифрованный обмен не начинался. */
+    private var staleDrops = 0
+
     /** Скоуп цикла переподключения; живёт всё время жизни клиента. */
     private val clientScope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private var reconnectJob: Job? = null
@@ -106,21 +113,64 @@ class MeterBleClient @Inject constructor(
     /** Подключение к устройству (UC-01/UC-02). BLUETOOTH_CONNECT запрашивает PairingScreen. */
     @SuppressLint("MissingPermission")
     private suspend fun connect(device: BluetoothDevice, nameHint: String? = null) {
-        userInitiatedDisconnect = false
-        bondRecovery.reset()
         reconnectJob?.cancel()
+        // Прошлое соединение (если его не закрыли) держало бы прибор занятым.
+        gattManager?.let { releaseManager(it) }
+        gattManager = null
+        userInitiatedDisconnect = false
+        staleDrops = 0
+        bondRecovery.reset()
         _connectionState.value = ConnectionState.Connecting(device.address)
         AppLog.d("MeterBleClient", "Подключение к ${device.address}, состояние сопряжения в системе: ${bondStateName(device.bondState)}")
-        val manager = MeterGattManager(
+        // Запоздавшие события закрытого соединения не должны менять состояние нового, поэтому
+        // каждое событие проверяет, что его менеджер всё ещё текущий.
+        lateinit var manager: MeterGattManager
+        fun ifCurrent(action: () -> Unit) {
+            if (gattManager === manager) action()
+        }
+        manager = MeterGattManager(
             context,
-            onStateChanged = { state -> _connectionState.value = state },
-            onRssiRead = { rssi -> _signalStrengthDbm.value = rssi },
-            onDisconnected = { reason -> handleDisconnected(device, reason) },
-            onEncryptionFailure = { handleStaleBond(device) },
+            onStateChanged = { state ->
+                ifCurrent {
+                    if (state is ConnectionState.Connected) staleDrops = 0
+                    _connectionState.value = state
+                }
+            },
+            onRssiRead = { rssi -> ifCurrent { _signalStrengthDbm.value = rssi } },
+            onDisconnected = { reason -> ifCurrent { handleDisconnected(device, reason) } },
+            onEncryptionFailure = { ifCurrent { handleStaleBond(device) } },
             nameHint = nameHint,
         )
         gattManager = manager
-        awaitConnectWatchingBond(manager, device)
+        initialConnect = true
+        try {
+            awaitConnectWatchingBond(manager, device)
+        } catch (ex: Throwable) {
+            // Любая неудача, в том числе отмена: соединение закрываем всегда. Иначе оно жило в фоне,
+            // прибор считал себя занятым и пропадал из поиска, пока его не удалят из Bluetooth.
+            if (gattManager === manager) gattManager = null
+            releaseManager(manager)
+            _connectionState.value = ConnectionState.Idle
+            _signalStrengthDbm.value = null
+            throw ex
+        } finally {
+            initialConnect = false
+        }
+    }
+
+    /**
+     * Разрывает связь и гарантированно освобождает GATT-клиент. Одного disconnect() мало: он встаёт
+     * в очередь Nordic и ждёт, пока закончится текущая попытка подключения, а незакрытый клиент
+     * удерживает соединение — прибор не рекламируется, и поиск его не видит.
+     */
+    @SuppressLint("MissingPermission")
+    private fun releaseManager(manager: MeterGattManager) {
+        manager.disconnect().enqueue()
+        clientScope.launch {
+            delay(CLOSE_GUARD_MS)
+            runCatching { manager.close() }
+                .onFailure { AppLog.w("MeterBleClient", "Не удалось закрыть GATT: ${it.message}") }
+        }
     }
 
     /**
@@ -158,6 +208,8 @@ class MeterBleClient @Inject constructor(
             manager.connect(device)
                 .retry(3, 200)
                 .useAutoConnect(false)
+                // С запасом на ввод PIN. Без предела зависшее подключение держало прибор бесконечно.
+                .timeout(FIRST_CONNECT_TIMEOUT_MS)
                 .await()
         }
         try {
@@ -178,10 +230,6 @@ class MeterBleClient @Inject constructor(
             userInitiatedDisconnect = true
             reconnectJob?.cancel()
             connecting.cancel()
-            manager.disconnect().enqueue()
-            gattManager = null
-            _connectionState.value = ConnectionState.Idle
-            _signalStrengthDbm.value = null
             throw IllegalStateException(
                 "Сопряжение не выполнено: окно ввода PIN-кода закрыто или PIN неверный. " +
                         "Повторите подключение и введите PIN-код прибора",
@@ -190,7 +238,10 @@ class MeterBleClient @Inject constructor(
             throw ex
         } catch (ex: Exception) {
             val hint = bondRecovery.hint
-            if (hint != null) throw IllegalStateException(hint)
+            if (hint != null) {
+                userInitiatedDisconnect = true
+                throw IllegalStateException(hint)
+            }
             // Nordic бросает RequestFailedException / DeviceDisconnectedException с техническим текстом
             // («Request failed with status 19»). Пользователю — понятная причина.
             val status = (ex as? RequestFailedException)?.status
@@ -211,10 +262,6 @@ class MeterBleClient @Inject constructor(
             if (pairingFailed || staleBond) {
                 if (removeBondQuietly(device)) awaitBondNone(device)
             }
-            gattManager?.disconnect()?.enqueue()
-            gattManager = null
-            _connectionState.value = ConnectionState.Idle
-            _signalStrengthDbm.value = null
             throw IllegalStateException(
                 when {
                     staleBond -> STALE_BOND_MESSAGE
@@ -262,6 +309,15 @@ class MeterBleClient @Inject constructor(
          */
         val PAIRING_FAILURE_STATUSES = setOf(19, 22, 5, 15)
 
+        /** Предел первого подключения вместе с вводом PIN. */
+        const val FIRST_CONNECT_TIMEOUT_MS = 20_000L
+
+        /** Через сколько после disconnect() GATT закрывается принудительно. */
+        const val CLOSE_GUARD_MS = 2_000L
+
+        /** Столько обрывов подряд до начала шифрованного обмена считаем признаком устаревших ключей. */
+        const val STALE_DROPS_LIMIT = 2
+
         /** Сколько ждать, пока система реально удалит связь после removeBond(). */
         const val BOND_REMOVE_TIMEOUT_MS = 3_000L
 
@@ -290,6 +346,12 @@ class MeterBleClient @Inject constructor(
      */
     @SuppressLint("MissingPermission")
     private fun handleStaleBond(device: BluetoothDevice) {
+        // Во время работы (не при первом подключении) PIN на лету не спросить: попытка
+        // переподключения ограничена 10 с. Закрываем сеанс, PIN запросит следующее подключение.
+        if (!initialConnect) {
+            closeStaleSession(device)
+            return
+        }
         bondRecovery.onEncryptionFailure(
             removeBond = {
                 try {
@@ -307,6 +369,21 @@ class MeterBleClient @Inject constructor(
                 }
             },
         )
+    }
+
+    /**
+     * Сопряжение устарело во время работы: закрывает связь без переподключений и удаляет ключи.
+     * Состояние WrongPin видит ConnectionWatcherViewModel — он завершает сеанс и объясняет причину.
+     */
+    private fun closeStaleSession(device: BluetoothDevice) {
+        userInitiatedDisconnect = true
+        reconnectJob?.cancel()
+        gattManager?.let { releaseManager(it) }
+        gattManager = null
+        _signalStrengthDbm.value = null
+        _unexpectedDisconnects.tryEmit(Unit)
+        _connectionState.value = ConnectionState.Error.WrongPin
+        clientScope.launch { if (removeBondQuietly(device)) awaitBondNone(device) }
     }
 
     /**
@@ -335,9 +412,19 @@ class MeterBleClient @Inject constructor(
             )
             return
         }
-        // Прибор оборвал связь, не дав включить notify, при «сопряжённом» состоянии — связь устарела.
-        if (gattManager?.linkUpWithoutNotify == true && device.bondState == BluetoothDevice.BOND_BONDED) {
-            handleStaleBond(device)
+        // Первое подключение: повторы и ошибку обрабатывает awaitConnectWatchingBond. Второй цикл
+        // параллельно ему только мешал бы.
+        if (initialConnect) return
+        // Связь поднимается, но прибор рвёт её до включения notify, хотя система считает его
+        // сопряжённым. Один раз — обычная помеха; несколько подряд — ключи устарели (на приборе сменили
+        // PIN). Дальше переподключаться бесполезно: закрываем сеанс, удаляем связь, и следующее
+        // подключение запросит PIN.
+        val suspicious = gattManager?.linkUpWithoutNotify == true && device.bondState == BluetoothDevice.BOND_BONDED
+        staleDrops = if (suspicious) staleDrops + 1 else 0
+        if (staleDrops >= STALE_DROPS_LIMIT) {
+            AppLog.w("MeterBleClient", "Обмен не начинается $staleDrops раза подряд — сопряжение устарело")
+            closeStaleSession(device)
+            return
         }
         AppLog.w(
             "MeterBleClient",
@@ -449,7 +536,7 @@ class MeterBleClient @Inject constructor(
     override fun disconnect() {
         userInitiatedDisconnect = true
         reconnectJob?.cancel()
-        gattManager?.disconnect()?.enqueue()
+        gattManager?.let { releaseManager(it) }
         gattManager = null
         _connectionState.value = ConnectionState.Idle
         _signalStrengthDbm.value = null

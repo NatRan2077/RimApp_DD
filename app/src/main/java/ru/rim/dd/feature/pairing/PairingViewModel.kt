@@ -57,11 +57,21 @@ class PairingViewModel @Inject constructor(
      */
     private var connectJob: Job? = null
 
+    /**
+     * Подключение идёт или уже выполнено. Второе условие важно: после успеха экран ещё долю секунды
+     * остаётся видимым, и лишнее нажатие запускало второе подключение поверх рабочего сеанса —
+     * данные сбрасывались, а первое соединение оставалось открытым и занимало прибор.
+     * После отключения экран открывается заново с новой ViewModel, поэтому блокировка не залипает.
+     */
+    private fun isBusy(): Boolean = connectJob?.isActive == true || _uiState.value.isConnected
+
     fun reportError(message: String) {
         _uiState.value = _uiState.value.copy(errorMessage = message)
     }
 
     fun scan() {
+        // Поиск поверх подключения сбивает состояние связи и теряет входящие кадры.
+        if (isBusy()) return
         scanJob?.cancel()
         _uiState.value = _uiState.value.copy(isScanning = true, foundDevices = emptyList(), errorMessage = null)
         scanJob = viewModelScope.launch {
@@ -110,7 +120,7 @@ class PairingViewModel @Inject constructor(
     }
 
     fun selectDevice(device: BleDevice, pin: String, remember: Boolean) {
-        if (connectJob?.isActive == true) return
+        if (isBusy()) return
         _uiState.value = _uiState.value.copy(isConnecting = true, errorMessage = null)
         connectJob = viewModelScope.launch {
             stopScanAndAwait()
@@ -123,7 +133,7 @@ class PairingViewModel @Inject constructor(
     }
 
     fun connectByNumber(serialNumber: String, pin: String, remember: Boolean) {
-        if (connectJob?.isActive == true) return
+        if (isBusy()) return
         _uiState.value = _uiState.value.copy(isConnecting = true, errorMessage = null)
         connectJob = viewModelScope.launch {
             deviceStore.addRecentEnteredSerial(serialNumber)

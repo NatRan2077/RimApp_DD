@@ -21,7 +21,11 @@ class SpodesClientBridge @Inject constructor() : NativeDlmsApi {
     }
 
     /** Байты, которые нужно отправить устройству. */
-    override fun pullOutgoingBytes(): ByteArray = nativePullOutgoing(nativeHandle)
+    private val handleLock = Any()
+
+    override fun pullOutgoingBytes(): ByteArray = synchronized(handleLock) {
+        if (nativeHandle == 0L) ByteArray(0) else nativePullOutgoing(nativeHandle)
+    }
 
     /** Передать байты, полученные по BLE-notify, обратно в библиотеку на разбор. */
     override fun pushIncomingBytes(bytes: ByteArray) = nativePushIncoming(nativeHandle, bytes)

@@ -34,7 +34,7 @@ fun AddToJournalButton(modifier: Modifier = Modifier, viewModel: AddToJournalVie
                 viewModel.add { ok ->
                     Toast.makeText(
                         context,
-                        if (ok) "Добавлено в журнал" else "Данных для журнала ещё нет — подождите первого обновления",
+                        if (ok) "Журнал обновлен" else "Данных для журнала ещё нет",
                         Toast.LENGTH_SHORT,
                     ).show()
                 }

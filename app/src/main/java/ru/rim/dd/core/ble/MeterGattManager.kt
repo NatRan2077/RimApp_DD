@@ -56,12 +56,27 @@ internal class MeterGattManager(
         onBufferOverflow = BufferOverflow.SUSPEND,
     )
 
+    /** initialize() дошёл до конца: GATT поднят, сервисы найдены (сопряжение/шифрование — дальше). */
+    @Volatile private var initializeReached = false
+
+    /** notify на TX включён: шифрованный обмен с прибором реально работает. */
+    @Volatile private var notifyEnabled = false
+
+    /**
+     * Связь поднялась, но шифрованный обмен не состоялся (notify не включён). Если при этом система
+     * считает прибор сопряжённым — ключи, скорее всего, устарели (на приборе сменили PIN или сбросили связь).
+     */
+    val linkUpWithoutNotify: Boolean get() = initializeReached && !notifyEnabled
+
     init {
         // Идентификатор в Connecting/Connected — MAC (device.address): серийный номер на этом
         // этапе ещё не разобран. Выбор Idle/Reconnecting делает MeterBleClient.handleDisconnected(),
         // здесь только репортим сам факт разрыва.
         setConnectionObserver(object : ConnectionObserver {
             override fun onDeviceConnecting(device: BluetoothDevice) {
+                // Новая попытка: признаки прошлого соединения к ней не относятся.
+                initializeReached = false
+                notifyEnabled = false
                 onStateChanged(ConnectionState.Connecting(device.address))
             }
 
@@ -185,18 +200,6 @@ internal class MeterGattManager(
         return null
     }
 
-    /** initialize() дошёл до конца: GATT поднят, сервисы найдены (сопряжение/шифрование — дальше). */
-    @Volatile private var initializeReached = false
-
-    /** notify на TX включён: шифрованный обмен с прибором реально работает. */
-    @Volatile private var notifyEnabled = false
-
-    /**
-     * Связь поднялась, но шифрованный обмен не состоялся (notify не включён). Если при этом система
-     * считает прибор сопряжённым — ключи, скорее всего, устарели (на приборе сменили PIN или сбросили связь).
-     */
-    val linkUpWithoutNotify: Boolean get() = initializeReached && !notifyEnabled
-
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     override fun initialize() {
         initializeReached = true
@@ -246,9 +249,10 @@ internal class MeterGattManager(
             }
             .fail { _, status ->
                 AppLog.e("MeterGattManager", "enableNotifications провалился, status=$status")
-                // Notify доступен только по шифрованной связи: отказ при «сопряжённом» приборе
-                // значит, что ключи не подходят — запрос PIN сам не появится, связь надо пересоздать.
-                if (bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED) {
+                // Отказ именно по шифрованию при «сопряжённом» приборе значит, что ключи не подходят —
+                // запрос PIN сам не появится, связь надо пересоздать. Обычный обрыв (прибор далеко,
+                // помехи) сюда не относится: раньше из-за него удалялось исправное сопряжение.
+                if (status in AUTH_FAILURE_STATUSES && bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED) {
                     onEncryptionFailure()
                 }
             }
@@ -271,6 +275,9 @@ internal class MeterGattManager(
             .enqueue()
     }
 }
+
+/** Отказ GATT из-за ключей: 5 — нет аутентификации, 15 — нет шифрования, 137 — GATT_AUTH_FAIL (Android). */
+private val AUTH_FAILURE_STATUSES = setOf(5, 15, 137)
 
 /** Hex-дамп для логов: "7E A0 07 ...". */
 private fun ByteArray.toHex(): String = joinToString(" ") { "%02X".format(it) }

@@ -46,6 +46,16 @@ class ConnectionWatcherViewModel @Inject constructor(
                         sessionActive = false
                         cancelLossTimer()
                     }
+                    // Прибор больше не принимает сохранённое сопряжение: ждать восстановления незачем.
+                    is ConnectionState.Error.WrongPin -> if (sessionActive) {
+                        sessionActive = false
+                        cancelLossTimer()
+                        notice.post(
+                            "Прибор не принял сохранённое сопряжение (возможно, на нём сменили PIN-код). " +
+                                    "Подключитесь снова и введите актуальный PIN-код.",
+                        )
+                        launch { repository.disconnect() }
+                    }
                     // Reconnecting / Connecting / Error во время сеанса — это и есть обрыв связи.
                     // Таймер запускается один раз: смены состояний внутри попыток его не сбрасывают.
                     else -> if (sessionActive && lossJob == null) startLossTimer()

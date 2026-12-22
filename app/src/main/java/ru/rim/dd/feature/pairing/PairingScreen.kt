@@ -194,7 +194,9 @@ fun PairingScreen(
     val focusManager = LocalFocusManager.current
     val lossNotice by viewModel.lossNotice.collectAsState()
 
-    val canConnect = (selected != null || serial.length >= 8) && !state.isConnecting
+    // Подключаемся или уже подключились (экран вот-вот сменится): кнопки не нажимаются.
+    val busy = state.isConnecting || state.isConnected
+    val canConnect = (selected != null || serial.length >= 8) && !busy
 
     settingsHint?.let { hint ->
         AlertDialog(
@@ -301,7 +303,7 @@ fun PairingScreen(
                                         if (state.isScanning) Modifier.border(1.5.dp, RimError, RimShapes.control)
                                         else Modifier.background(p.accent)
                                     )
-                                    .clickable(enabled = !state.isConnecting) {
+                                    .clickable(enabled = !busy) {
                                         if (state.isScanning) viewModel.stopScan()
                                         else withBluetooth { viewModel.scan() }
                                     }

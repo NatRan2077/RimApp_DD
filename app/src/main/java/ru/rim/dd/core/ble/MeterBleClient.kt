@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import no.nordicsemi.android.ble.exception.RequestFailedException
 import no.nordicsemi.android.ble.observer.ConnectionObserver
@@ -110,9 +111,44 @@ class MeterBleClient @Inject constructor(
     /** Сканирование (UC-01). Разрешения запрашивает PairingScreen до вызова. */
     override fun scan(): Flow<BleDevice> = scanner.scan()
 
+    /** Прибор, похоже, не принимает сохранённые ключи: связь есть, но обмен не начался. */
+    private class StaleBondException(message: String, cause: Throwable) : IllegalStateException(message, cause)
+
+    /**
+     * Подключение с восстановлением сопряжения без участия пользователя:
+     * 1) обычная попытка; если обмен не начался, сопряжение пока НЕ трогаем — сразу после включения
+     *    питания прибор может оборвать связь и с исправными ключами;
+     * 2) вторая попытка с теми же ключами; не вышло и она — ключи устарели, удаляем их;
+     * 3) подключение с запросом PIN.
+     * Если прибор прямо отказал по ключам, они удаляются сразу и шаг 2 пропускается.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun connectOrRepair(device: BluetoothDevice, nameHint: String?) {
+        try {
+            connect(device, nameHint, keepBond = true)
+            return
+        } catch (ex: StaleBondException) {
+            AppLog.w("MeterBleClient", "Обмен не начался, сопряжение: ${bondStateName(device.bondState)} — пробуем ещё раз")
+        }
+        delay(REPAIR_DELAY_MS)
+        if (device.bondState == BluetoothDevice.BOND_BONDED) {
+            try {
+                connect(device, nameHint, keepBond = false)
+                AppLog.i("MeterBleClient", "Вторая попытка удалась с прежними ключами — прибор их не терял")
+                return
+            } catch (ex: StaleBondException) {
+                // Ключи удалить не удалось — PIN система не спросит, повтор бесполезен.
+                if (device.bondState != BluetoothDevice.BOND_NONE) throw ex
+                AppLog.w("MeterBleClient", "Прибор не принимает прежние ключи — они удалены, запрашиваем PIN")
+            }
+            delay(REPAIR_DELAY_MS)
+        }
+        connect(device, nameHint, keepBond = false)
+    }
+
     /** Подключение к устройству (UC-01/UC-02). BLUETOOTH_CONNECT запрашивает PairingScreen. */
     @SuppressLint("MissingPermission")
-    private suspend fun connect(device: BluetoothDevice, nameHint: String? = null) {
+    private suspend fun connect(device: BluetoothDevice, nameHint: String?, keepBond: Boolean) {
         reconnectJob?.cancel()
         // Прошлое соединение (если его не закрыли) держало бы прибор занятым.
         gattManager?.let { releaseManager(it) }
@@ -132,8 +168,13 @@ class MeterBleClient @Inject constructor(
             context,
             onStateChanged = { state ->
                 ifCurrent {
-                    if (state is ConnectionState.Connected) staleDrops = 0
-                    _connectionState.value = state
+                    // «Готово» от библиотеки без включённого notify — ещё не подключение: состояние
+                    // выставит ensureExchangeReady(), когда обмен действительно станет возможен.
+                    val premature = state is ConnectionState.Connected && !manager.exchangeReady
+                    if (!premature) {
+                        if (state is ConnectionState.Connected) staleDrops = 0
+                        _connectionState.value = state
+                    }
                 }
             },
             onRssiRead = { rssi -> ifCurrent { _signalStrengthDbm.value = rssi } },
@@ -144,12 +185,14 @@ class MeterBleClient @Inject constructor(
         gattManager = manager
         initialConnect = true
         try {
-            awaitConnectWatchingBond(manager, device)
+            awaitConnectWatchingBond(manager, device, keepBond)
         } catch (ex: Throwable) {
             // Любая неудача, в том числе отмена: соединение закрываем всегда. Иначе оно жило в фоне,
             // прибор считал себя занятым и пропадал из поиска, пока его не удалят из Bluetooth.
+            // Закрываем быстро: библиотека могла продолжать свои повторы и начать ещё одно сопряжение,
+            // которое мешало следующей попытке (окно PIN закрывалось во время ввода).
             if (gattManager === manager) gattManager = null
-            releaseManager(manager)
+            releaseManager(manager, FAILED_CLOSE_GUARD_MS)
             _connectionState.value = ConnectionState.Idle
             _signalStrengthDbm.value = null
             throw ex
@@ -164,13 +207,38 @@ class MeterBleClient @Inject constructor(
      * удерживает соединение — прибор не рекламируется, и поиск его не видит.
      */
     @SuppressLint("MissingPermission")
-    private fun releaseManager(manager: MeterGattManager) {
+    private fun releaseManager(manager: MeterGattManager, closeAfterMs: Long = CLOSE_GUARD_MS) {
         manager.disconnect().enqueue()
         clientScope.launch {
-            delay(CLOSE_GUARD_MS)
+            delay(closeAfterMs)
             runCatching { manager.close() }
                 .onFailure { AppLog.w("MeterBleClient", "Не удалось закрыть GATT: ${it.message}") }
         }
+    }
+
+    /**
+     * Проверяет, что обмен действительно возможен, и при необходимости дожидается ввода PIN.
+     * Раньше подключение считалось успешным и без включённого notify: приложение слало запросы,
+     * не получало ответа и рвало связь, пока пользователь ещё вводил PIN — окно закрывалось само.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun ensureExchangeReady(manager: MeterGattManager, device: BluetoothDevice): Boolean {
+        // Событие о включении notify приходит через главный поток и может чуть отстать.
+        withTimeoutOrNull(READY_GRACE_MS) {
+            while (!manager.exchangeReady && device.bondState != BluetoothDevice.BOND_BONDING) delay(50)
+        }
+        if (!manager.exchangeReady) {
+            AppLog.d("MeterBleClient", "Обмен ещё не готов, сопряжение: ${bondStateName(device.bondState)} — ждём")
+            withTimeoutOrNull(PAIRING_TIMEOUT_MS) {
+                while (device.bondState == BluetoothDevice.BOND_BONDING) delay(200)
+            }
+            if (device.bondState != BluetoothDevice.BOND_BONDED) return false
+            if (!withContext(dispatchers.io) { manager.enableNotifyBlocking() }) return false
+        }
+        if (gattManager !== manager) return false
+        staleDrops = 0
+        _connectionState.value = ConnectionState.Connected(device.address)
+        return true
     }
 
     /**
@@ -181,7 +249,7 @@ class MeterBleClient @Inject constructor(
      * соединение без повторов.
      */
     @SuppressLint("MissingPermission")
-    private suspend fun awaitConnectWatchingBond(manager: MeterGattManager, device: BluetoothDevice) {
+    private suspend fun awaitConnectWatchingBond(manager: MeterGattManager, device: BluetoothDevice, keepBond: Boolean) {
         val bondRejected = CompletableDeferred<Unit>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -204,12 +272,15 @@ class MeterBleClient @Inject constructor(
         context.registerReceiver(receiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
         // await() у Nordic — блокирующий вызов, поэтому его гоним в отдельной корутине на IO и не
         // делаем дочерней: при отказе от сопряжения ждать его завершения нельзя, сначала рвём связь.
+        // Прибор уже сопряжён — PIN не понадобится, долго ждать незачем. Иначе даём время ввести PIN.
+        val connectTimeoutMs =
+            if (device.bondState == BluetoothDevice.BOND_BONDED) CONNECT_TIMEOUT_MS else PAIRING_TIMEOUT_MS
         val connecting = clientScope.async(dispatchers.io) {
             manager.connect(device)
                 .retry(3, 200)
                 .useAutoConnect(false)
-                // С запасом на ввод PIN. Без предела зависшее подключение держало прибор бесконечно.
-                .timeout(FIRST_CONNECT_TIMEOUT_MS)
+                // Без предела зависшее подключение держало прибор бесконечно.
+                .timeout(connectTimeoutMs)
                 .await()
         }
         try {
@@ -224,6 +295,10 @@ class MeterBleClient @Inject constructor(
             }
             // Подключение могло завершиться раньше, чем дошла рассылка об отказе.
             if (bondRejected.isCompleted) throw BondRejectedException()
+            if (!ensureExchangeReady(manager, device)) {
+                if (bondRejected.isCompleted) throw BondRejectedException()
+                throw IllegalStateException("Связь есть, но обмен с прибором не включился")
+            }
         } catch (ex: BondRejectedException) {
             AppLog.w("MeterBleClient", "Сопряжение с ${device.address} отменено или не удалось — разрываем соединение")
             // Флаг ставим до disconnect(): иначе разрыв сочтётся неожиданным и запустит переподключение.
@@ -232,7 +307,12 @@ class MeterBleClient @Inject constructor(
             connecting.cancel()
             throw IllegalStateException(
                 "Сопряжение не выполнено: окно ввода PIN-кода закрыто или PIN неверный. " +
-                        "Повторите подключение и введите PIN-код прибора",
+                        "Повторите подключение и введите PIN-код прибора" +
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                            ". Если окно не появляется, выключите и включите Bluetooth"
+                        } else {
+                            ""
+                        },
             )
         } catch (ex: CancellationException) {
             throw ex
@@ -252,24 +332,29 @@ class MeterBleClient @Inject constructor(
             // отклонено (5, 15). Ненастоящая связь после такой попытки остаётся в системе: следующее
             // подключение шло бы без запроса PIN и не работало — поэтому удаляем её, чтобы PIN спросили снова.
             val pairingFailed = status in PAIRING_FAILURE_STATUSES
+            // Предел вышел, а окно PIN ещё открыто: прибор исправен, просто не успели ввести код.
+            val pinTimedOut = !pairingFailed && device.bondState == BluetoothDevice.BOND_BONDING
+            // Обрыв при исправном на вид сопряжении ещё не доказывает, что ключи устарели: сначала
+            // проверяем второй попыткой (см. connectOrRepair), чтобы не спрашивать PIN зря.
+            val keysRejected = bondRecovery.triggered || status in KEY_REJECTED_STATUSES
+            if (keepBond && !keysRejected && device.bondState == BluetoothDevice.BOND_BONDED &&
+                (manager.linkUpWithoutNotify || pairingFailed)
+            ) {
+                throw StaleBondException(STALE_BOND_MESSAGE, ex)
+            }
             // Связь поднялась, но шифрованный обмен не состоялся, а система считает прибор сопряжённым:
             // на приборе сменили PIN / сбросили связь, ключи на телефоне устарели. Android 15 сам
             // не пересопрягает такой прибор, поэтому стираем связь сами и ЖДЁМ, пока система её
             // действительно удалит — иначе повтор (retry) успеет раньше и снова «увидит» старую связь.
             val staleBond = bondRecovery.triggered ||
-                    (manager.linkUpWithoutNotify && device.bondState == BluetoothDevice.BOND_BONDED)
+                    (device.bondState == BluetoothDevice.BOND_BONDED && (manager.linkUpWithoutNotify || pairingFailed))
             if (staleBond) AppLog.w("MeterBleClient", "Прибор сопряжён, но обмен не состоялся — связь устарела, удаляем её")
             if (pairingFailed || staleBond) {
                 if (removeBondQuietly(device)) awaitBondNone(device)
             }
-            throw IllegalStateException(
-                when {
-                    staleBond -> STALE_BOND_MESSAGE
-                    pairingFailed -> WRONG_PIN_MESSAGE
-                    else -> CONNECT_FAILED_MESSAGE
-                },
-                ex,
-            )
+            if (staleBond) throw StaleBondException(STALE_BOND_MESSAGE, ex)
+            if (pinTimedOut) throw IllegalStateException(PIN_TIMEOUT_MESSAGE, ex)
+            throw IllegalStateException(if (pairingFailed) WRONG_PIN_MESSAGE else CONNECT_FAILED_MESSAGE, ex)
         } finally {
             runCatching { context.unregisterReceiver(receiver) }
         }
@@ -309,11 +394,26 @@ class MeterBleClient @Inject constructor(
          */
         val PAIRING_FAILURE_STATUSES = setOf(19, 22, 5, 15)
 
-        /** Предел первого подключения вместе с вводом PIN. */
-        const val FIRST_CONNECT_TIMEOUT_MS = 20_000L
+        /** Прямой отказ по ключам: 5 — нет аутентификации, 15 — нет шифрования. */
+        val KEY_REJECTED_STATUSES = setOf(5, 15)
+
+        /** Предел подключения к уже сопряжённому прибору. */
+        const val CONNECT_TIMEOUT_MS = 15_000L
+
+        /** Предел первого подключения вместе с вводом PIN в системном окне. */
+        const val PAIRING_TIMEOUT_MS = 20_000L
 
         /** Через сколько после disconnect() GATT закрывается принудительно. */
         const val CLOSE_GUARD_MS = 2_000L
+
+        /** То же после неудачного подключения: ждать нечего, а повторы библиотеки мешают новой попытке. */
+        const val FAILED_CLOSE_GUARD_MS = 300L
+
+        /** Сколько ждать события о включении notify после «готово» от библиотеки. */
+        const val READY_GRACE_MS = 1_500L
+
+        /** Пауза перед повторным подключением с PIN: прошлое соединение должно успеть закрыться. */
+        const val REPAIR_DELAY_MS = 2_500L
 
         /** Столько обрывов подряд до начала шифрованного обмена считаем признаком устаревших ключей. */
         const val STALE_DROPS_LIMIT = 2
@@ -327,6 +427,9 @@ class MeterBleClient @Inject constructor(
 
         const val WRONG_PIN_MESSAGE =
             "Не удалось выполнить сопряжение: неверный PIN-код. Проверьте PIN прибора и повторите подключение"
+
+        const val PIN_TIMEOUT_MESSAGE =
+            "Время ввода PIN-кода истекло. Повторите подключение и введите PIN-код прибора"
 
         const val CONNECT_FAILED_MESSAGE =
             "Не удалось подключиться к прибору. Проверьте, что он включён и находится рядом"
@@ -452,7 +555,10 @@ class MeterBleClient @Inject constructor(
                         .useAutoConnect(false)
                         .timeout(ReconnectTiming.ATTEMPT_TIMEOUT_MS)
                         .await()
-                    true
+                    val ready = ensureExchangeReady(manager, device)
+                    // Без обмена связь бесполезна: рвём её, следующую попытку начнёт handleDisconnected().
+                    if (!ready) manager.disconnect().enqueue()
+                    ready
                 }
             }
         }
@@ -482,7 +588,7 @@ class MeterBleClient @Inject constructor(
 
     /** Подключение по MAC-адресу без сканирования; присутствие в эфире проверит уже connect(). */
     override suspend fun connectByAddress(address: String, nameHint: String?) {
-        connect(remoteDevice(address), nameHint)
+        connectOrRepair(remoteDevice(address), nameHint)
     }
 
     private fun remoteDevice(address: String): BluetoothDevice =
@@ -508,7 +614,7 @@ class MeterBleClient @Inject constructor(
                     "убедитесь, что прибор включён и находится рядом"
         )
         AppLog.i("MeterBleClient", "Найден прибор учёта № $wanted: \"${found.name}\" (${found.address})")
-        connect(remoteDevice(found.address), found.name)
+        connectOrRepair(remoteDevice(found.address), found.name)
         return found
     }
 

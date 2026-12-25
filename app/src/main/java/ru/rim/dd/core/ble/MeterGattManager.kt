@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.content.Context
+import android.os.Build
 import androidx.annotation.RequiresPermission
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -67,6 +68,23 @@ internal class MeterGattManager(
      * считает прибор сопряжённым — ключи, скорее всего, устарели (на приборе сменили PIN или сбросили связь).
      */
     val linkUpWithoutNotify: Boolean get() = initializeReached && !notifyEnabled
+
+    /**
+     * Обмен с прибором действительно возможен. onDeviceReady() этого НЕ гарантирует: неудача
+     * сопряжения или включения notify внутри initialize() подключение не прерывает.
+     */
+    val exchangeReady: Boolean get() = initializeReached && notifyEnabled
+
+    /** Повторное включение notify, когда сопряжение закончилось уже после initialize(). Блокирует поток. */
+    fun enableNotifyBlocking(): Boolean = try {
+        enableNotifications(txCharacteristic).await()
+        notifyEnabled = true
+        AppLog.d("MeterGattManager", "Notifications на TX включены после сопряжения")
+        true
+    } catch (ex: Exception) {
+        AppLog.w("MeterGattManager", "Повторное включение notify не удалось: ${ex.message}")
+        false
+    }
 
     init {
         // Идентификатор в Connecting/Connected — MAC (device.address): серийный номер на этом
@@ -217,13 +235,18 @@ internal class MeterGattManager(
         // Явно сопрягаем не только AKROS, но и обычные РиМ: на Android 15 стек сам сопряжение не
         // запускает (запись в CCCD уходит, ответа нет, окна PIN нет), а из настроек Bluetooth
         // сопряжение с тем же прибором проходит.
-        val alreadyBonded = bluetoothDevice?.bondState == BluetoothDevice.BOND_BONDED
+        // Исключение — Android 7 и 8: после удаления прибора в настройках Bluetooth явный вызов сразу
+        // завершался отказом, без окна PIN. Там сопряжение запускает сама запись в CCCD (ниже).
+        val explicitBond = isAkrosPeer() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val bondState = bluetoothDevice?.bondState
+        // Сопряжение уже идёт (например, от прошлой попытки): второй createBond() система отклонит, а
+        // запись в CCCD сорвётся. Дожидается его и включает notify MeterBleClient.ensureExchangeReady().
+        val bondingNow = bondState == BluetoothDevice.BOND_BONDING
         AppLog.d(
             "MeterGattManager",
-            "${if (isAkrosPeer()) "AKROS" else "РиМ"}: сопряжение, уже сопряжены=$alreadyBonded " +
-                    "(состояние системы: ${bluetoothDevice?.bondState})",
+            "${if (isAkrosPeer()) "AKROS" else "РиМ"}: состояние сопряжения=$bondState, явное сопряжение=$explicitBond",
         )
-        if (!alreadyBonded) {
+        if (explicitBond && !bondingNow && bondState != BluetoothDevice.BOND_BONDED) {
             createBond()
                 .done { AppLog.d("MeterGattManager", "Сопряжение выполнено") }
                 .fail { _, status -> AppLog.e("MeterGattManager", "Сопряжение не удалось, status=$status") }
@@ -241,6 +264,7 @@ internal class MeterGattManager(
                 }
             }
         }
+        if (bondingNow) return
         enableNotifications(txCharacteristic)
             .before { AppLog.d("MeterGattManager", "Включаем notify на TX") }
             .done {

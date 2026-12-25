@@ -9,7 +9,7 @@ import android.util.Log
  * true — для отладки: подробный журнал обмена с прибором (BLE, HDLC, DLMS).
  * Перед сборкой релиза должно быть false.
  */
-const val APP_LOGGING_ENABLED = true
+const val APP_LOGGING_ENABLED = false
 
 /** Обёртка над [Log]: все уровни выключаются одним флагом [APP_LOGGING_ENABLED]. */
 object AppLog {
